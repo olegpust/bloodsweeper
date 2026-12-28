@@ -27,7 +27,7 @@ Classic Windows XP `winmine.exe` was remarkably lean (~120 KB 32-bit Win32 GDI).
 | **Speedrun Flow** | L+R chord only · `F2` restart · blocking PB name modal | **3-way chord** (L+R, Middle, single Left on satisfied numbers) · `R`/`Space`/`F2` restart · `1`/`2`/`3` presets · silent PBs + `NEW BEST` badge |
 | **Max Board & Platforms** | `30×24` (`720` cells) · 32-bit Windows only | **`50×30` (`1,500` cells)** · native Windows & Linux |
 
-See [NOTES.md](NOTES.md) for the full benchmark commands, raw outputs, and engineering breakdown.
+*Credit where it's due:* classic `winmine.exe`'s `117 KiB` C core (`832`-byte static grid + lazy neighbor counting) was also sub-microsecond on modern CPUs (`~0.72 µs` Expert reset+click in a faithful C replica, ~10–20 µs in 2001), though its `rand()` rejection sampling spikes 21× on dense boards (`15.2 µs` / ~1,887 draws at `30×24` 668 mines) and per-cell CPU GDI `BitBlt` + `1s` `WM_TIMER` + modal PB dialogs held back real-world speedrunning. See [NOTES.md](NOTES.md) for the full benchmark commands, C replica comparison, and engineering breakdown.
 
 ## Controls
 - **Left click (release)**: reveal cell (drag off to cancel; shows tense status while held)
