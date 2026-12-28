@@ -1,6 +1,6 @@
 Package {
     name: "bloodsweeper_engine"
-    version: "0.1.1"
+    version: "0.1.2"
     caps: [.Fs, .Env]
     test_caps: [.Fs, .Env, .Stdio]
     deps: []

@@ -2,37 +2,37 @@
 
 Fast, dark-first Windows XP-style Minesweeper written in Blood `{{BLOOD_VERSION}}`.
 
-**Ready-to-run Windows executable (`bloodsweeper.exe`)**: Download `{{ZIP_NAME}}` below, extract it, and run `bloodsweeper.exe` directly — standalone native `.exe`, no installer, no external DLLs, and no Blood toolchain required.
+Prebuilt binaries are ready to run — no installer, no Blood toolchain, and no manual dependency setup required:
+- **Windows x64**: Download `{{ZIP_NAME}}`, extract it, and double-click **`bloodsweeper.exe`**.
+- **Linux (`x86_64` / `arm64`)**: Download `bloodsweeper-{{VERSION}}-linux-<arch>.tar.gz`, extract it, and run **`./bin/bloodsweeper`** (`lib/libwgpu_native.so` is bundled inside the tarball).
 
 ## Highlights
 
 - Classic Windows XP rules: Beginner, Intermediate, Expert and Custom boards, first-click mine relocation, optional `?` marks, and classic win/loss states.
 - Fast engine: zero-allocation flood fill and reset, with the whole board kept in flat byte arrays.
-- Native GPU rendering (Direct3D 12) with procedural Blood-styled assets and no external image files.
+- Native GPU rendering (Direct3D 12 on Windows, Vulkan/wgpu on Linux) with procedural Blood-styled assets and no external image files.
 - Personal bests saved silently per preset, with an inline `NEW BEST` badge and no blocking dialogs.
 
-## Download & Run (Windows x64)
-
-1. Download **`{{ZIP_NAME}}`** from the Assets section below.
-2. Extract the archive and double-click **`bloodsweeper.exe`** to play.
+## Download & Run
 
 | File | Purpose |
 |---|---|
 | `{{ZIP_NAME}}` | Standalone Windows x64 `bloodsweeper.exe` and `README.md` |
-| `SHA256SUMS` | SHA-256 checksums for the archive |
-| `{{ZIP_NAME}}.sigstore.json` | Build provenance attestation (Sigstore) |
+| `SHA256SUMS` | SHA-256 checksum for the Windows archive |
+| `{{ZIP_NAME}}.sigstore.json` | Build provenance attestation for Windows (Sigstore) |
+| `bloodsweeper-{{VERSION}}-linux-x86_64.tar.gz` | Self-contained Linux x86_64 archive (`bin/bloodsweeper` + bundled `lib/libwgpu_native.so` + `.desktop` + `.svg`) |
+| `bloodsweeper-{{VERSION}}-linux-arm64.tar.gz` | Self-contained Linux arm64 archive (`bin/bloodsweeper` + bundled `lib/libwgpu_native.so` + `.desktop` + `.svg`) |
+| `SHA256SUMS-linux` | SHA-256 checksums for the Linux archives |
+| `bloodsweeper-{{VERSION}}-linux-*.tar.gz.sigstore.json` | Build provenance attestations for Linux (Sigstore) |
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit.
-- CPU with the `x86-64-v3` feature level (AVX2, BMI2, FMA and related extensions; roughly Intel Haswell (2013) and later, or AMD Excavator / Zen and later). Blood's Windows x64 builds target this level, and it is experimental in Blood `0.x`.
-- Direct3D 12 capable GPU and driver. Use `--headless-render` to smoke-test without a display.
+- **Windows x64**: Windows 10 or 11 (64-bit), CPU with `x86-64-v3` (AVX2/BMI2/FMA; ~2013+ Intel Haswell / AMD Excavator+), and a Direct3D 12 GPU/driver. The `.exe` is **unsigned**, so Windows SmartScreen may warn on first launch.
+- **Linux (`x86_64` / `arm64`)**: glibc Linux with a Wayland or X11 session and a Vulkan driver (`libwgpu_native.so` is bundled inside the tarball).
 
-## Notice
+## Verify the download
 
-This binary is **unsigned**: it carries no Authenticode signature, so Windows SmartScreen may warn on first launch. Verify the download with `SHA256SUMS` and the Sigstore attestation before running it.
-
-## Verify the download (PowerShell)
+### Windows (PowerShell)
 
 ```powershell
 $zip = '{{ZIP_NAME}}'
@@ -43,8 +43,14 @@ if ($actual -eq $expected) { "OK  $zip" } else { "MISMATCH  $zip" }
 
 Expected SHA-256 for `{{ZIP_NAME}}`: `{{ZIP_SHA256}}`
 
-Optional provenance check with the GitHub CLI:
+### Linux
 
-```powershell
-gh attestation verify .\{{ZIP_NAME}} --repo olegpust/bloodsweeper
+```bash
+sha256sum -c --ignore-missing SHA256SUMS-linux
+```
+
+### Sigstore provenance (optional, via GitHub CLI)
+
+```bash
+gh attestation verify <downloaded-archive> --repo olegpust/bloodsweeper
 ```
