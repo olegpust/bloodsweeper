@@ -1,0 +1,7 @@
+/target/
+/*.exe
+/*.pdb
+/*.obj
+/*.ilk
+/.blood/
+*.png

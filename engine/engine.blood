@@ -1,0 +1,94 @@
+namespace engine
+
+@derive(Copy, Eq, Show)
+pub enum Preset {
+    Beginner
+    Intermediate
+    Expert
+    Custom
+}
+
+@derive(Copy, Eq, Show)
+pub struct Config {
+    pub width: u32
+    pub height: u32
+    pub mines: u32
+    pub preset: Preset
+    pub marks_enabled: bool = false
+}
+
+pub fn Config.beginner() -> Config {
+    Config { width: 9u32, height: 9u32, mines: 10u32, preset: .Beginner, marks_enabled: false }
+}
+
+pub fn Config.intermediate() -> Config {
+    Config { width: 16u32, height: 16u32, mines: 40u32, preset: .Intermediate, marks_enabled: false }
+}
+
+pub fn Config.expert() -> Config {
+    Config { width: 30u32, height: 16u32, mines: 99u32, preset: .Expert, marks_enabled: false }
+}
+
+pub fn Config.custom(width: u32, height: u32, mines: u32) -> Config {
+    let w = std.num.clamp(width, 9u32, 50u32)
+    let h = std.num.clamp(height, 9u32, 30u32)
+    let max_m = (w * h) - 1u32
+    let m = std.num.clamp(mines, 1u32, max_m)
+    Config { width: w, height: h, mines: m, preset: .Custom, marks_enabled: false }
+}
+
+@derive(Copy, Eq, Show)
+pub enum GameStatus {
+    Ready
+    Playing
+    Won
+    Lost
+}
+
+@derive(Copy, Eq, Show)
+pub enum CellView {
+    Hidden
+    Flagged
+    Question
+    Revealed { adjacent: u8 }
+    Mine
+    ExplodedMine
+    WrongFlag
+}
+
+pub struct Game {
+    priv cfg: Config
+    priv status_val: GameStatus
+}
+
+pub fn Game.new(cfg: Config, _seed: u64) -> Game {
+    Game { cfg: cfg, status_val: .Ready }
+}
+
+pub fn Game.reset(mut g: Game, _seed: u64) {
+    g.status_val = .Ready
+}
+
+pub fn Game.reconfigure(mut g: Game, cfg: Config, _seed: u64) {
+    g.cfg = cfg
+    g.status_val = .Ready
+}
+
+pub fn Game.set_marks_enabled(mut g: Game, enabled: bool) {
+    g.cfg.marks_enabled = enabled
+}
+
+pub fn Game.config(g: Game) -> Config { g.cfg }
+pub fn Game.width(g: Game) -> u32 { g.cfg.width }
+pub fn Game.height(g: Game) -> u32 { g.cfg.height }
+pub fn Game.status(g: Game) -> GameStatus { g.status_val }
+pub fn Game.mines_remaining(g: Game) -> i32 { g.cfg.mines.to_i32() }
+pub fn Game.elapsed_ms(_g: Game, _now_ns: u64) -> u64 { 0u64 }
+pub fn Game.elapsed_secs_display(_g: Game, _now_ns: u64) -> u32 { 0u32 }
+pub fn Game.cell_view(_g: Game, _x: u32, _y: u32) -> CellView { .Hidden }
+pub fn Game.cell_view_idx(_g: Game, _idx: u64) -> CellView { .Hidden }
+pub fn Game.reveal(mut _g: Game, _x: u32, _y: u32, _now_ns: u64) -> bool { false }
+pub fn Game.toggle_flag(mut _g: Game, _x: u32, _y: u32) -> bool { false }
+pub fn Game.can_chord(_g: Game, _x: u32, _y: u32) -> bool { false }
+pub fn Game.chord(mut _g: Game, _x: u32, _y: u32, _now_ns: u64) -> bool { false }
+pub fn Game.is_chord_preview_neighbor(_g: Game, _cx: u32, _cy: u32, _x: u32, _y: u32) -> bool { false }
