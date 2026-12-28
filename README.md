@@ -9,9 +9,26 @@ A fast, dark-first Windows XP–style Minesweeper written in the [Blood](https:/
   <em>Beginner (9×9, 10 mines) cleared in 8.166s · <a href="assets/bloodsweeper-demo.mp4">Full 30fps MP4</a> · <a href="https://github.com/olegpust/bloodsweeper/releases/latest">Download Windows <code>bloodsweeper.exe</code></a></em>
 </p>
 
-## Download (Windows x64)
+## Download & Run (Zero Build Dependencies)
 
-Grab the latest standalone **`bloodsweeper.exe`** from [GitHub Releases](https://github.com/olegpust/bloodsweeper/releases/latest) — download `bloodsweeper-<version>-windows-x64.zip`, extract it, and double-click `bloodsweeper.exe` (no installer, no external DLLs, and no Blood toolchain required; Windows 10/11 x64 with `x86-64-v3` + Direct3D 12; unsigned binary verified via `SHA256SUMS` and Sigstore provenance).
+Prebuilt releases are on [GitHub Releases](https://github.com/olegpust/bloodsweeper/releases/latest). Downloading and running a release needs **none** of the build dependencies: no Blood, no Clang, no `-dev` headers, and no manual `wgpu-native` install.
+
+| Platform | Download | You need |
+|---|---|---|
+| **Windows x64** | `bloodsweeper-<version>-windows-x64.zip` | Windows 10/11 x64, an `x86-64-v3` CPU, and a Direct3D 12 driver. Extract it and double-click `bloodsweeper.exe`. No installer and no external DLLs. The binary is unsigned; verify it with `SHA256SUMS` and Sigstore provenance. |
+| **Linux x86_64** | `bloodsweeper-<version>-linux-x86_64.tar.gz` | A Wayland or X11 desktop and a Vulkan driver. |
+| **Linux arm64** | `bloodsweeper-<version>-linux-arm64.tar.gz` | A Wayland or X11 desktop and a Vulkan driver. |
+
+On Linux, extract and run:
+
+```bash
+tar -xzf bloodsweeper-<version>-linux-x86_64.tar.gz
+./bloodsweeper-<version>-linux-x86_64/bin/bloodsweeper
+```
+
+Each Linux tarball bundles `lib/libwgpu_native.so` (wgpu-native v29), so the only system requirements are a display server (Wayland, or X11 via `DISPLAY`) and a Vulkan driver. On Ubuntu that is `libvulkan1` plus your GPU driver, or `mesa-vulkan-drivers`. The tarball also ships a desktop entry and SVG icon under `share/`. To add Bloodsweeper to your application menu, copy `share/` into `~/.local/share/`. The entry runs `bloodsweeper`, so put `bin/` on your `PATH` or edit `Exec=`.
+
+Verify a download with the checksum files (`SHA256SUMS` on Windows, `SHA256SUMS-linux` on Linux) and with `gh attestation verify <file> --repo olegpust/bloodsweeper`.
 
 ## Highlights
 - **Classic Windows XP Minesweeper rules**: Beginner (`9×9`, 10 mines), Intermediate (`16×16`, 40 mines), Expert (`30×16`, 99 mines), Custom (`9×9` to `50×30`), XP first-click mine relocation, optional `?` marks, negative mine counter, and classic win/loss board states.
@@ -46,7 +63,9 @@ Classic Windows XP `winmine.exe` was remarkably lean (~120 KB 32-bit Win32 GDI).
 - `app/` (`bloodsweeper`) — native GPU UI (`pkg/ui` + `ui.app`), Blood-styled procedural assets, input/chording, and headless UI tests.
 - `CONTRACT.md` — shared interface specification between `engine` and `app`.
 
-## Build & Test
+## Build & Test from Source
+
+Building needs the Blood toolchain, a C compiler and, on Linux, the wgpu-native headers and library. These are build-time dependencies only. The downloads above need none of them.
 
 ### Windows
 Requires Blood `v0.0.25` with LLVM (`clang`/`lld-link`) and MSVC C++ Build Tools + Windows SDK:
@@ -61,42 +80,44 @@ blood build bloodsweeper.main -o bloodsweeper.exe
 .\bloodsweeper.exe
 ```
 
-### Linux (x86_64)
-Requires Blood `v0.0.25` (`blood-0.0.25-linux-x86_64.tar.gz`), Clang 19+ (for C23 `#embed`), `lld`, a Vulkan driver (`libvulkan1` + your GPU driver or `mesa-vulkan-drivers`), Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development headers, a system font (e.g. `fonts-dejavu-core` on minimal installs), and [`wgpu-native` v29](https://github.com/gfx-rs/wgpu-native/releases) (`webgpu/webgpu.h`, `webgpu/wgpu.h`, and `libwgpu_native.so`).
+### Linux (x86_64 or arm64)
+The pinned toolchain is Blood `v0.0.25` (`tools/linux-toolchain.env` holds the URLs and SHA-256 digests), Clang 20 (`clang-20`, 19 or newer for C23 `#embed`), `lld`, and [`wgpu-native` v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases). The Vulkan driver, Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development headers and a system font are needed to build and run the GPU UI.
 
 Ubuntu 24.04 prerequisites:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y \
-    clang-20 lld pkg-config git curl unzip \
+sudo apt-get install -y clang-20 lld-20 binutils python3 curl unzip git ca-certificates \
     libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
     libfreetype-dev libharfbuzz-dev libfontconfig-dev \
     libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
-sudo ln -sf /usr/bin/clang-20 /usr/local/bin/clang
+```
 
-# Install wgpu-native v29 into /usr/local (Blood's pkg/ui searches /usr/local by default)
-curl -fsSL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/wgpu.zip
-unzip -q /tmp/wgpu.zip -d /tmp/wgpu
-sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
-sudo cp -r /tmp/wgpu/include/webgpu/* /usr/local/include/webgpu/
-sudo cp /tmp/wgpu/lib/libwgpu_native.so /usr/local/lib/
+Fetch and SHA-256 verify the pinned Blood and wgpu-native, then install wgpu-native where Blood searches (`/usr/local`):
+
+```bash
+TC="$HOME/.cache/bloodsweeper-toolchain"
+bash tools/fetch-linux-toolchain.sh --arch x86_64 --dest "$TC"   # or --arch arm64
+export PATH="$TC/blood:$PATH"
+
+sudo mkdir -p /usr/local/include /usr/local/lib
+sudo cp -a "$TC/wgpu/include/." /usr/local/include/
+sudo cp -a "$TC/wgpu/lib/." /usr/local/lib/
 sudo ldconfig
 ```
 
 Build, test, and run:
 
 ```bash
-blood pkg fetch
-blood check
-blood lint
-blood test --engine native
-blood bench engine
-blood build bloodsweeper.main -o bloodsweeper
+bash tools/build-linux.sh --test      # blood pkg fetch, check, lint, test --engine native, release build
 ./bloodsweeper
 ```
 
+`tools/build-linux.sh` options: `--blood PATH`, `--clang PATH`, `--wgpu-prefix PATH` (default `/usr/local`), `-o PATH`, `--rpath RPATH`, `--db DIR`, `--test`, `--offline`. It routes Blood's C compile and link through a generated `BLOOD_CC` wrapper that adds the wgpu include and library paths and an rpath.
+
+To build the same self-contained tarball that the releases ship, run `bash tools/package-linux-tarball.sh --arch x86_64` (or `arm64` on an arm64 host). It writes `dist/bloodsweeper-<version>-linux-<arch>.tar.gz` and verifies it. To rerun the whole Linux pipeline in a clean `ubuntu:24.04` container, run `bash tools/verify-linux-docker.sh` (needs Docker).
+
 Notes for Linux:
 - `pkg/ui` opens a native Wayland window when `WAYLAND_DISPLAY` is set and falls back to X11 (`DISPLAY`) automatically; both require a working Vulkan driver.
-- If `wgpu-native` is installed outside `/usr/local`, pass a Clang wrapper via `BLOOD_CC` with `-DUI_LINUX_HAS_WGPU=1 -I<prefix>/include -L<prefix>/lib -Wl,-rpath,<prefix>/lib`.
-- To smoke-test rendering without a display server (e.g. in CI with `mesa-vulkan-drivers` lavapipe): `./bloodsweeper --headless-render out.png --frames 2`.
+- Blood's `pkg/ui` refuses C headers outside its package root unless they live under a system prefix. Install wgpu-native under `/usr/local` (or another system prefix). A prefix such as `/opt/wgpu` fails `blood test` with "outside package root".
+- To smoke-test rendering without a display server (e.g. in CI with `mesa-vulkan-drivers` lavapipe): `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json ./bloodsweeper --headless-render out.png --frames 2`.

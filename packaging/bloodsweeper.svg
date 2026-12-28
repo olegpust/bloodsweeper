@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Bloodsweeper application icon (Linux, hicolor/scalable). Same identity as app/packaging/bloodsweeper.ico. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Bloodsweeper</title>
+  <!-- Frame: near-black tile with a burgundy rim -->
+  <rect x="10" y="10" width="236" height="236" rx="40" ry="40" fill="#0A0A0A" stroke="#5A2236" stroke-width="10"/>
+  <!-- Inner panel -->
+  <rect x="40" y="40" width="176" height="176" rx="22" ry="22" fill="#141414"/>
+  <!-- Mine shadow (lower-right crescent); spikes and body are drawn over it -->
+  <circle cx="136" cy="136" r="68" fill="#5A2236"/>
+  <!-- Eight-point spikes: tips at radius 104, valleys at radius 46 -->
+  <polygon fill="#DC1F3A" points="128,24 145.6,85.5 201.5,54.5 170.5,110.4 232,128 170.5,145.6 201.5,201.5 145.6,170.5 128,232 110.4,170.5 54.5,201.5 85.5,145.6 24,128 85.5,110.4 54.5,54.5 110.4,85.5"/>
+  <!-- Mine body -->
+  <circle cx="128" cy="128" r="68" fill="#DC1F3A"/>
+  <!-- Specular highlight -->
+  <circle cx="100" cy="100" r="18" fill="#F2A3AE"/>
+</svg>

@@ -1,0 +1,259 @@
+# Linux x86_64 and arm64 CI and release for Bloodsweeper.
+#
+#   pull_request                 build, test and package verification; nothing is published
+#   push to main (paths)         same as pull_request
+#   push of tag v*               verify + package on both arches, then attest + GitHub Release
+#   workflow_dispatch            verify + package; with publish=true also creates/updates the release
+#
+# Gates live in tools/build-linux.sh and tools/package-linux-tarball.sh (fail-closed). Pinned
+# toolchain versions and digests live in tools/linux-toolchain.env. See RELEASING.md section 5.
+name: linux-release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'engine/**'
+      - 'packaging/**'
+      - 'tools/**'
+      - 'workspace.blood'
+      - 'package.lock'
+      - 'README.md'
+      - '.github/workflows/linux-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Create or update the GitHub Release v<manifest version> from this ref'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    name: Build, verify and package (linux-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install build and runtime-test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang-20 lld-20 binutils python3 curl unzip git ca-certificates \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+
+      - name: Fetch and SHA-256 verify the pinned toolchain (Blood, wgpu-native)
+        run: |
+          set -euo pipefail
+          bash tools/fetch-linux-toolchain.sh --arch "${{ matrix.arch }}" --dest "$RUNNER_TEMP/toolchain"
+          echo "$RUNNER_TEMP/toolchain/blood" >> "$GITHUB_PATH"
+
+      - name: Install wgpu-native where Blood searches (/usr/local)
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /usr/local/include /usr/local/lib
+          sudo cp -a "$RUNNER_TEMP/toolchain/wgpu/include/." /usr/local/include/
+          sudo cp -a "$RUNNER_TEMP/toolchain/wgpu/lib/." /usr/local/lib/
+          sudo ldconfig
+
+      - name: Build and test (blood check, lint, test --engine native)
+        run: |
+          set -euo pipefail
+          bash tools/build-linux.sh \
+            --blood "$RUNNER_TEMP/toolchain/blood/blood" \
+            --db "$RUNNER_TEMP/blood-db" \
+            --test \
+            -o "$RUNNER_TEMP/ci/bloodsweeper"
+
+      - name: Resolve release version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' app/package.blood | head -n 1)"
+          [ -n "$version" ] || { echo "version not found in app/package.blood"; exit 1; }
+          if [ "$REF_TYPE" = "tag" ] && [ "${REF_NAME#v}" != "$version" ]; then
+            echo "Tag $REF_NAME does not match app/package.blood version $version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release version: $version"
+
+      - name: Package tarball, self-verifying (bundled ldd check, lavapipe headless PNG)
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash tools/package-linux-tarball.sh \
+            --arch "${{ matrix.arch }}" \
+            --blood "$RUNNER_TEMP/toolchain/blood/blood" \
+            --wgpu-prefix /usr/local \
+            --wgpu-license-dir "$RUNNER_TEMP/toolchain/wgpu" \
+            --db "$RUNNER_TEMP/blood-db" \
+            --version "$RELEASE_VERSION" \
+            --out dist
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodsweeper-linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Verify checksums, attest and create or update GitHub Release
+    needs: package
+    if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write        # create or upload to the release
+      id-token: write        # Sigstore OIDC token for build provenance
+      attestations: write    # store the attestations
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Check out (manifest only)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: app/package.blood
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve release version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' app/package.blood | head -n 1)"
+          [ -n "$version" ] || { echo "version not found in app/package.blood"; exit 1; }
+          if [ "$REF_TYPE" = "tag" ] && [ "${REF_NAME#v}" != "$version" ]; then
+            echo "Tag $REF_NAME does not match app/package.blood version $version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bloodsweeper-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Re-verify per-arch checksums and write SHA256SUMS-linux
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for arch in x86_64 arm64; do
+            tgz="bloodsweeper-${VERSION}-linux-${arch}.tar.gz"
+            test -s "$tgz"
+            test -s "$tgz.sha256"
+            sha256sum -c "$tgz.sha256"
+          done
+          sha256sum "bloodsweeper-${VERSION}-linux-x86_64.tar.gz" "bloodsweeper-${VERSION}-linux-arm64.tar.gz" \
+            | sort -k2 > SHA256SUMS-linux
+          sha256sum -c SHA256SUMS-linux
+          cat SHA256SUMS-linux
+
+      - name: Attest build provenance (x86_64 tarball)
+        id: attest-x86_64
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/bloodsweeper-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
+
+      - name: Attest build provenance (arm64 tarball)
+        id: attest-arm64
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/bloodsweeper-${{ steps.version.outputs.version }}-linux-arm64.tar.gz
+
+      - name: Attest build provenance (SHA256SUMS-linux)
+        id: attest-sums
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/SHA256SUMS-linux
+
+      - name: Stage Sigstore bundles
+        if: ${{ !github.event.repository.private }}
+        env:
+          BUNDLE_X86_64: ${{ steps.attest-x86_64.outputs.bundle-path }}
+          BUNDLE_ARM64: ${{ steps.attest-arm64.outputs.bundle-path }}
+          BUNDLE_SUMS: ${{ steps.attest-sums.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE_X86_64" "dist/bloodsweeper-${VERSION}-linux-x86_64.tar.gz.sigstore.json"
+          cp "$BUNDLE_ARM64" "dist/bloodsweeper-${VERSION}-linux-arm64.tar.gz.sigstore.json"
+          cp "$BUNDLE_SUMS" "dist/SHA256SUMS-linux.sigstore.json"
+          test -s "dist/bloodsweeper-${VERSION}-linux-x86_64.tar.gz.sigstore.json"
+          test -s "dist/bloodsweeper-${VERSION}-linux-arm64.tar.gz.sigstore.json"
+          test -s "dist/SHA256SUMS-linux.sigstore.json"
+
+      - name: Create or update the GitHub Release
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          assets=(
+            "dist/bloodsweeper-${VERSION}-linux-x86_64.tar.gz"
+            "dist/bloodsweeper-${VERSION}-linux-arm64.tar.gz"
+            "dist/SHA256SUMS-linux"
+          )
+          if [ "$IS_PRIVATE" != "true" ]; then
+            for a in "${assets[@]}"; do test -s "$a.sigstore.json"; done
+            for a in "${assets[@]}"; do assets+=("$a.sigstore.json"); done
+          fi
+
+          # The Windows workflow owns the release body. A release created here gets a
+          # Linux-only body that the Windows job replaces when it runs (gh release edit).
+          notes="$RUNNER_TEMP/RELEASE_NOTES-linux.md"
+          cat > "$notes" <<NOTES
+          # Bloodsweeper ${VERSION} (Linux)
+
+          Linux builds for x86_64 and arm64, built with Blood 0.0.25. Each tarball bundles
+          \`libwgpu_native.so\`; running it needs a Wayland or X11 desktop and a Vulkan driver.
+
+          Verify with \`sha256sum -c SHA256SUMS-linux\` and \`gh attestation verify <tarball> --repo ${REPO}\`.
+          NOTES
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" "${assets[@]}" --title "Bloodsweeper $VERSION" \
+              --notes-file "$notes" --target "$GITHUB_SHA" --repo "$REPO" \
+              || { gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 \
+                   && gh release upload "$TAG" "${assets[@]}" --clobber --repo "$REPO"; }
+          fi
+          gh release view "$TAG" --repo "$REPO" --json tagName,url,assets --jq '.url'

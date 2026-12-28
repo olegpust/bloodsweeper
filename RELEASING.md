@@ -1,15 +1,21 @@
-# Releasing Bloodsweeper (Windows x64)
+# Releasing Bloodsweeper (Windows x64 and Linux)
 
-Bloodsweeper is built with Blood `0.0.25` and released from this repository. Windows x64 is the only target today. The release model follows [`cyriltovena/leech`](https://github.com/cyriltovena/leech/releases), which ships Blood `0.0.25` Windows builds (`v0.1.9`–`v0.1.11`).
+Bloodsweeper is built with Blood `0.0.25` and released from this repository for two platforms: Windows x64, and Linux x86_64 and arm64. The release model follows [`cyriltovena/leech`](https://github.com/cyriltovena/leech/releases), which ships Blood `0.0.25` Windows builds (`v0.1.9`–`v0.1.11`) and Linux builds.
 
 Authoritative pieces:
 
 | Concern | File |
 |---|---|
-| Release gates (fail-closed) | [`tools/package-windows.ps1`](tools/package-windows.ps1) |
-| CI and release workflow | [`.github/workflows/windows-release.yml`](.github/workflows/windows-release.yml) |
-| Release notes template | [`tools/release-notes.template.md`](tools/release-notes.template.md) |
-| Icon and PE metadata | [`app/packaging/bloodsweeper.ico`](app/packaging/bloodsweeper.ico), `windows:` block in [`app/package.blood`](app/package.blood) |
+| Windows release gates (fail-closed) | [`tools/package-windows.ps1`](tools/package-windows.ps1) |
+| Windows CI and release workflow | [`.github/workflows/windows-release.yml`](.github/workflows/windows-release.yml) |
+| Linux build gates | [`tools/build-linux.sh`](tools/build-linux.sh) |
+| Linux tarball packager and self-verification | [`tools/package-linux-tarball.sh`](tools/package-linux-tarball.sh) |
+| Linux toolchain fetch (SHA-256 verified) | [`tools/fetch-linux-toolchain.sh`](tools/fetch-linux-toolchain.sh) |
+| Pinned Linux toolchain (Blood, wgpu-native, digests) | [`tools/linux-toolchain.env`](tools/linux-toolchain.env) |
+| Linux CI and release workflow | [`.github/workflows/linux-release.yml`](.github/workflows/linux-release.yml) |
+| Local Linux verification (Docker) | [`tools/verify-linux-docker.sh`](tools/verify-linux-docker.sh), [`tools/verify-linux-container.sh`](tools/verify-linux-container.sh) |
+| Release notes template (Windows) | [`tools/release-notes.template.md`](tools/release-notes.template.md) |
+| Icons and desktop entry | [`app/packaging/bloodsweeper.ico`](app/packaging/bloodsweeper.ico) and the `windows:` block in [`app/package.blood`](app/package.blood); [`packaging/bloodsweeper.svg`](packaging/bloodsweeper.svg) and [`packaging/bloodsweeper.desktop`](packaging/bloodsweeper.desktop) for Linux |
 
 ---
 
@@ -37,6 +43,25 @@ A release ships only when every gate passes. Gates marked **script** are enforce
 
 Use `-SkipTests` only for local iteration. Tagged releases must run the full gate set.
 
+### Linux gates (x86_64 and arm64)
+
+Per architecture. `tools/fetch-linux-toolchain.sh` checks the archive digests in L1. `tools/build-linux.sh` runs the version part of L1, L2, the wgpu-presence part of L3, L4, L5 and the build in L6. `tools/package-linux-tarball.sh` runs the version and license-digest part of L3, the rest of L6, and L7–L10. All of them fail closed.
+
+| # | Gate | Pass criteria |
+|---|---|---|
+| L1 | Toolchain pin | `blood --version` is `blood 0.0.25`. Blood and wgpu-native archives match the SHA-256 in `tools/linux-toolchain.env` (checked by `tools/fetch-linux-toolchain.sh`) |
+| L2 | Clang | `clang-20` (or `clang`) reports major version 19 or newer, needed for C23 `#embed` |
+| L3 | Versions and inputs | `app/package.blood` and `engine/package.blood` versions match each other and the requested version. wgpu-native `LICENSE.MIT` and `LICENSE.APACHE` match their pinned digests |
+| L4 | Clean lock | `blood pkg fetch`, then `git diff --exit-code -- package.lock` |
+| L5 | Check, lint, test | `blood check`, `blood lint` (0 findings), `blood test --engine native` (67/67 at 0.1.1) |
+| L6 | Release build and RUNPATH | `bloodsweeper.main --release` built with `$BLOOD_CC` pointing at a wrapper that adds the wgpu include and library paths; executable is ELF of the right machine type; RUNPATH starts with `$ORIGIN/../lib`. `/usr/local/lib` may follow it as a fallback |
+| L7 | Layout | the archive contains exactly the six files in the layout below |
+| L8 | Reproducible archive | a second archive from the same staging tree is byte-identical (`tar --sort=name --mtime=@<commit time> --owner=0 --group=0 --numeric-owner`, `gzip -n`) |
+| L9 | Extracted self-check | the archive is extracted into a fresh temp directory; the `.sha256` file verifies; `ldd` (with `LD_LIBRARY_PATH` unset) resolves `libwgpu_native.so` to the bundled `lib/libwgpu_native.so`; no library is `not found` |
+| L10 | Headless GPU render | `bin/bloodsweeper --headless-render <tmp>.png --frames 2` under Mesa lavapipe (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`) exits 0, writes a PNG with signature `89 50 4E 47 0D 0A 1A 0A`, and samples at least two colours |
+
+The Linux release job adds two more gates: L11 (per-arch `.sha256` files verify; `SHA256SUMS-linux` is written sorted and re-verified) and L12 (Sigstore provenance for both tarballs and `SHA256SUMS-linux`, on public repositories).
+
 ---
 
 ## 2. Artifact naming and layout
@@ -52,6 +77,17 @@ For version `X.Y.Z`:
 | `RELEASE_NOTES.md` | Rendered notes (used as the release body; not a release asset) |
 
 Release assets are the zip, the `.sigstore.json` bundle, and `SHA256SUMS`. Hashes are lowercase hex.
+
+Linux adds, for each architecture `ARCH` in `x86_64` and `arm64`:
+
+| File | Contents |
+|---|---|
+| `bloodsweeper-X.Y.Z-linux-ARCH.tar.gz` | one top-level directory `bloodsweeper-X.Y.Z-linux-ARCH/` holding `bin/bloodsweeper`, `lib/libwgpu_native.so`, `share/applications/bloodsweeper.desktop`, `share/icons/hicolor/scalable/apps/bloodsweeper.svg`, `README.md`, `THIRD-PARTY-NOTICES.md` |
+| `bloodsweeper-X.Y.Z-linux-ARCH.tar.gz.sha256` | `<sha256>  bloodsweeper-X.Y.Z-linux-ARCH.tar.gz` (CI artifact, re-verified before publishing) |
+| `bloodsweeper-X.Y.Z-linux-ARCH.tar.gz.sigstore.json` | Sigstore build-provenance bundle for the tarball |
+| `SHA256SUMS-linux` | sorted `sha256sum` lines for both tarballs; `sha256sum -c` verifies them; `SHA256SUMS-linux.sigstore.json` is its bundle |
+
+The Linux tarballs are not signed. The Windows release file `SHA256SUMS` lists only the zip, and `SHA256SUMS-linux` lists only the two tarballs.
 
 The release tag is `vX.Y.Z` and must equal the version in both manifests.
 
@@ -75,9 +111,13 @@ The template contains these sections, in this order:
 
 Edit the Highlights section before tagging. Keep the Blood, `x86-64-v3` and unsigned notices unless the build changes.
 
+Linux has no template. When `linux-release` creates the release first, it writes a short Linux-only body with a verification hint. The `windows-release` job then replaces the body with the Windows notes (`gh release edit --notes-file`), so the Windows notes win. When the release already exists, the Linux job only uploads assets and leaves the body alone.
+
 ---
 
-## 4. How to cut a Windows release
+## 4. How to cut a release (Windows and Linux)
+
+A tag `vX.Y.Z` triggers both `windows-release` and `linux-release`. Both check that the tag matches the manifests. The steps below apply to both. The Linux-specific steps follow.
 
 Prerequisites: Blood `0.0.25` (`blood --version`), Clang 16+ / `lld-link`, MSVC C++ Build Tools, Windows SDK, git, and PowerShell 5.1 or 7 (`pwsh`). The script runs on both.
 
@@ -108,6 +148,29 @@ Prerequisites: Blood `0.0.25` (`blood --version`), Clang 16+ / `lld-link`, MSVC 
 
 Alternative: run **Actions → windows-release → Run workflow** on the target ref with `publish = true`. This publishes `vX.Y.Z` from the manifest version, and `gh release create --target` points the tag at that commit. Use it only when the tag does not already exist elsewhere.
 
+### Linux specifics
+
+- **Pins.** Blood and wgpu-native versions and SHA-256 digests live only in [`tools/linux-toolchain.env`](tools/linux-toolchain.env). Change them there, then rerun the verification below.
+- **Dry run on a Linux host** (run it on an arm64 host for `arm64`; the packager refuses a mismatched host):
+  ```bash
+  bash tools/fetch-linux-toolchain.sh --arch x86_64 --dest "$HOME/.cache/bloodsweeper-toolchain"
+  export PATH="$HOME/.cache/bloodsweeper-toolchain/blood:$PATH"
+  # install wgpu-native into /usr/local first, as README.md (Linux) shows
+  bash tools/build-linux.sh --test
+  bash tools/package-linux-tarball.sh --arch x86_64 --wgpu-license-dir "$HOME/.cache/bloodsweeper-toolchain/wgpu" --db "$HOME/.cache/blood-db-linux"
+  ```
+  Every gate must print `[PASS]`. The archive lands in `dist/`.
+- **Local Docker verification** (Docker Desktop, Linux containers). This runs the x86_64 pipeline in a clean `ubuntu:24.04` container, which is the same image family as the Linux CI runner:
+  ```bash
+  bash tools/verify-linux-docker.sh --out /tmp/bloodsweeper-linux-verify
+  ```
+  The script streams the tracked and untracked tree into the container, so the host checkout is not written. It runs `build-linux.sh --test`, packages twice and compares the archives byte for byte, extracts the tarball into a fresh directory, and checks `ldd`, RUNPATH and the lavapipe headless PNG. Artifacts and `verify.log` go to `--out`. It ends with `ALL CHECKS PASSED` on success.
+- **Publishing.** The `linux-release` workflow attests `bloodsweeper-X.Y.Z-linux-x86_64.tar.gz`, `bloodsweeper-X.Y.Z-linux-arm64.tar.gz` and `SHA256SUMS-linux` with `actions/attest-build-provenance@v2`. It stages the `.sigstore.json` bundles and uploads them with the tarballs and `SHA256SUMS-linux`. On a repo that is not private, verify with:
+  ```bash
+  sha256sum -c SHA256SUMS-linux
+  gh attestation verify ./bloodsweeper-X.Y.Z-linux-x86_64.tar.gz --repo OWNER/REPO
+  ```
+
 ### Fixing a bad release
 
 - Do not move a tag that has a published release. Delete the release and the tag, fix, bump the version, and cut again.
@@ -115,19 +178,23 @@ Alternative: run **Actions → windows-release → Run workflow** on the target 
 
 ---
 
-## 5. Future platforms
+## 5. Platforms
 
-Windows x64 is the only target in this repo today. The script and workflow are structured so Linux and macOS can be added without changing the Windows path:
+Two pipelines are active: Windows x64 (`windows-release`) and Linux x86_64 and arm64 (`linux-release`). Both use the same release model: fail-closed gates, a pinned Blood `0.0.25`, a `<name>-<ver>-<target>` artifact name, checksum files, Sigstore provenance, and a GitHub Release tagged `vX.Y.Z`.
 
-- **Script:** `tools/package-windows.ps1` defines `$Target = 'windows-x64'` and names every output from it. A new platform gets its own script (for example `tools/package-linux.sh`) that reuses the same gate order, the same `SHA256SUMS` format, and the same `<name>-<ver>-<target>.zip` or `.tar.gz` naming.
-- **Linux x86_64** (next): pin `blood-0.0.25-linux-x86_64.tar.gz` by SHA-256 as in the Windows job. Requirements per [README.md](README.md#linux-x86_64): Clang 19+ (for `#embed`), `lld`, Vulkan (`mesa-vulkan-drivers` for headless CI via lavapipe), and `wgpu-native` v29. Headless smoke: `./bloodsweeper --headless-render out.png --frames 2`. Add a `linux-x64` job to the workflow with `runs-on: ubuntu-24.04`.
-- **Linux arm64 / macOS:** Blood's macOS 15+ arm64 and Linux arm64 toolchains exist (see `blood guide` and the Blood install docs). macOS needs codesigning and notarization before release; that gate does not exist yet.
-- **Release notes:** add a per-platform section to the template, or one template per target, so each platform's requirements and notices stay separate.
+- **Linux x86_64 and arm64.** The ubuntu-24.04 (x86_64) and ubuntu-24.04-arm runners use `clang-20` and `lld-20`. The packager builds with `$ORIGIN/../lib` as RUNPATH and bundles `libwgpu_native.so`, so end users need only a display server and a Vulkan driver. Users need no build dependencies. `README.md` (Download & Run) describes the runtime requirements.
+- **Local Linux verification.** Use `tools/verify-linux-docker.sh` (section 4, Linux specifics), which runs the x86_64 pipeline in a clean `ubuntu:24.04` container. arm64 has no local verification path here; it is verified by the `linux-release` workflow on the `ubuntu-24.04-arm` runner.
+- **macOS:** not started. Blood's macOS arm64 toolchain exists (see `blood guide`). macOS needs codesigning and notarization before release, and that gate does not exist yet.
+- **Release notes:** Windows has a template. Linux writes its own short body only when it creates the release first (section 3). Give Linux a template too if its notes need more than that.
 
 ---
 
-## 6. Known gaps (as of the first Windows release pipeline)
+## 6. Known gaps
 
-- The GitHub Actions workflow has been checked for YAML validity only. It has not run on GitHub yet. Before the first tag, run it once with `workflow_dispatch` (publish = false) and confirm the `blood` archive layout (`bin\blood.exe` and `share\blood\`) and LLVM availability on `windows-2025`.
-- The attestation step relies on the `bundle-path` output of `actions/attest-build-provenance@v2`. Confirm that output name on the first run.
-- Authenticode signing is not done. Releases are unsigned and say so.
+- **Not run on GitHub yet.** Both workflows were checked for YAML and expression validity (`actionlint`), and the Linux pipeline was run end to end in a local `ubuntu:24.04` container. They have not run on GitHub. Before the first Linux tag, run `linux-release` once with `workflow_dispatch` (publish = false) and check that `ubuntu-24.04-arm` runners are available for the account, and that `clang-20` and `lld-20` install from the runner's apt sources.
+- **arm64 is unverified locally.** The arm64 path is specified and its scripts are shell-checked, but only `ubuntu-24.04-arm` CI exercises the arm64 build, the `ldd` check and the lavapipe render.
+- **Release race.** Both release jobs run on the same tag push. `linux-release` falls back to `gh release upload --clobber` if its create loses a race. `windows-release` has no such fallback. If the Linux job creates the release first, the Windows job takes its update path and is safe. If both create at the same moment, the Windows create can fail. Re-run that job if it does.
+- **Blood headers must come from a system prefix.** Blood's `pkg/ui` refuses C headers outside its package root. Install wgpu-native under `/usr/local`. A prefix such as `/opt/wgpu` fails `blood test` (see README, Linux notes).
+- **Bundled RUNPATH fallback.** The executable's RUNPATH is `$ORIGIN/../lib:/usr/local/lib`. The second entry comes from Blood's `pkg/ui` link flags. The bundled copy always wins because it is first, and the `ldd` gate (L9) checks that. It is a fallback, not a dependency.
+- The attestation step relies on the `bundle-path` output of `actions/attest-build-provenance@v2` for each subject. Confirm that output name on the first run of each workflow.
+- Authenticode signing is not done. Windows releases are unsigned and say so. Linux tarballs carry no signature beyond checksums and Sigstore provenance.

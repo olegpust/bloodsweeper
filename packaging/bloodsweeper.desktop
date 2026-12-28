@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodsweeper
+Comment=Fast dark-first Minesweeper in Blood
+Exec=bloodsweeper
+Icon=bloodsweeper
+Categories=Game;LogicGame;
+Terminal=false

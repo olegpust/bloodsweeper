@@ -201,7 +201,11 @@ jobs:
             gh release edit "$TAG" --title "Bloodsweeper $VERSION" \
               --notes-file dist/RELEASE_NOTES.md --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" "${assets[@]}" --title "Bloodsweeper $VERSION" \
-              --notes-file dist/RELEASE_NOTES.md --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+            if ! gh release create "$TAG" "${assets[@]}" --title "Bloodsweeper $VERSION" \
+              --notes-file dist/RELEASE_NOTES.md --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"; then
+              gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+              gh release edit "$TAG" --title "Bloodsweeper $VERSION" \
+                --notes-file dist/RELEASE_NOTES.md --repo "$GITHUB_REPOSITORY"
+            fi
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,url,assets --jq '.url'
