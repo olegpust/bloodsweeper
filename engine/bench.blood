@@ -1,11 +1,55 @@
 namespace engine.bench
 
-/// Benchmark entry for `blood bench`: repeatedly resets an Expert board and
-/// performs the first click (mine placement, adjacency recompute, and the
-/// initial flood fill). Per-iteration wall time and allocation counts are
-/// measured by `std.perf.Bencher`.
+/// Beginner (9x9, 10 mines) reset + first click.
+pub fn bench_beginner_reset_first_click(mut b: std.perf.Bencher) -> u64 {
+    let g = engine.Game.new(engine.Config.beginner(), 1u64)
+    let now = 1_000_000_000u64
+    let checksum: u64 = 0u64
+    let seed: u64 = 1u64
+    while b.step() {
+        g.reset(seed)
+        let _ = g.reveal(0, 0, now)
+        checksum = checksum.wrapping_add(seed)
+        seed = seed.wrapping_add(1u64)
+    }
+    checksum
+}
+
+/// Expert (30x16, 99 mines) reset + first click (mine placement, adjacency
+/// recompute, potential XP first-click relocation, and initial flood fill).
 pub fn bench_reset_first_click(mut b: std.perf.Bencher) -> u64 {
     let g = engine.Game.new(engine.Config.expert(), 1u64)
+    let now = 1_000_000_000u64
+    let checksum: u64 = 0u64
+    let seed: u64 = 1u64
+    while b.step() {
+        g.reset(seed)
+        let _ = g.reveal(0, 0, now)
+        checksum = checksum.wrapping_add(seed)
+        seed = seed.wrapping_add(1u64)
+    }
+    checksum
+}
+
+/// Max Custom (50x30, 300 mines, 1,500 cells) reset + first click.
+pub fn bench_max_custom_reset_first_click(mut b: std.perf.Bencher) -> u64 {
+    let g = engine.Game.new(engine.Config.custom(50u32, 30u32, 300u32), 1u64)
+    let now = 1_000_000_000u64
+    let checksum: u64 = 0u64
+    let seed: u64 = 1u64
+    while b.step() {
+        g.reset(seed)
+        let _ = g.reveal(0, 0, now)
+        checksum = checksum.wrapping_add(seed)
+        seed = seed.wrapping_add(1u64)
+    }
+    checksum
+}
+
+/// Worst-case iterative BFS flood fill on a 50x30 (1,500-cell) board with a
+/// single mine: reset + first click expanding ~1,499 cells without heap allocs.
+pub fn bench_full_flood_50x30(mut b: std.perf.Bencher) -> u64 {
+    let g = engine.Game.new(engine.Config.custom(50u32, 30u32, 1u32), 1u64)
     let now = 1_000_000_000u64
     let checksum: u64 = 0u64
     let seed: u64 = 1u64

@@ -11,9 +11,23 @@ A fast, dark-first Windows XP–style Minesweeper written in the [Blood](https:/
 
 ## Highlights
 - **Classic Windows XP Minesweeper rules**: Beginner (`9×9`, 10 mines), Intermediate (`16×16`, 40 mines), Expert (`30×16`, 99 mines), Custom (`9×9` to `50×30`), XP first-click mine relocation, optional `?` marks, negative mine counter, and classic win/loss board states.
-- **Built for speed**: zero-allocation iterative flood-fill (~8.3 µs median Expert reset + first click), zero animations (`.Instant` motion), ~0.95 ms redraws on a 50×30 board, and zero external asset I/O.
+- **Built for speed**: flat L1-resident byte arrays with zero-allocation iterative BFS (`1.47 µs` Beginner / `10.1 µs` Expert / `37.4 µs` full-board `50×30` flood fill), zero animations (`.Instant` motion), `0.26 ms` median Direct3D 12 GPU submit, and zero external asset I/O.
 - **Blood aesthetic**: dark `#0A0A0A` / `#141414` surfaces with Blood crimson `#DC1F3A` and burgundy `#5A2236` accents, dark-mode-tuned 1–8 digit hues, and procedural Blood-styled assets (7-segment LEDs, geometric mines, crimson flags, and 4-state status emblem).
 - **Silent personal bests**: auto-saved per preset to `%LOCALAPPDATA%\bloodsweeper\scores.json` on Windows and `$XDG_DATA_HOME/bloodsweeper/scores.json` (defaulting to `$HOME/.local/share/bloodsweeper/scores.json`) on Linux, with an inline `NEW BEST` badge (no blocking modal).
+
+## Speed vs. Classic Minesweeper
+
+Classic Windows XP `winmine.exe` was remarkably lean (~120 KB 32-bit Win32 GDI). Bloodsweeper keeps that zero-bloat spirit in a self-contained **1.60 MiB** native binary while bringing modern systems speed, HiDPI GPU rendering, and speedrun ergonomics:
+
+| | Windows XP (`winmine.exe`) | Bloodsweeper (`blood v0.0.25`) |
+|---|---|---|
+| **Engine (reset + first click)** | Fixed 2D array + recursive flood fill | Zero-alloc iterative BFS: **`1.47 µs`** Beg · **`10.1 µs`** Exp · **`37.4 µs`** full `50×30` flood (`3.8 MiB` flat RSS) |
+| **Rendering** | CPU GDI `BitBlt` fixed-pixel bitmaps | Native **D3D12** / **Vulkan**, `u64` chunk memoization, **`.Instant`** motion, **`0.26 ms`** median GPU submit, `0` external assets |
+| **Timer Precision** | `1s` `WM_TIMER` tick (whole seconds, `1s` min) | Nanosecond clock (`std.perf.now_ns()`), exact **millisecond PBs** (`8.166s`) |
+| **Speedrun Flow** | L+R chord only · `F2` restart · blocking PB name modal | **3-way chord** (L+R, Middle, single Left on satisfied numbers) · `R`/`Space`/`F2` restart · `1`/`2`/`3` presets · silent PBs + `NEW BEST` badge |
+| **Max Board & Platforms** | `30×24` (`720` cells) · 32-bit Windows only | **`50×30` (`1,500` cells)** · native Windows & Linux |
+
+See [NOTES.md](NOTES.md) for the full benchmark commands, raw outputs, and engineering breakdown.
 
 ## Controls
 - **Left click (release)**: reveal cell (drag off to cancel; shows tense status while held)
