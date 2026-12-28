@@ -4,4 +4,6 @@
 /*.obj
 /*.ilk
 /.blood/
+/bloodsweeper
+/bloodsweeper-linux
 *.png

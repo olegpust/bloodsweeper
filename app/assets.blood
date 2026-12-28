@@ -96,8 +96,8 @@ fn fill(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, hex: u32) {
     stroke(mut c, x, y + h * 0.5, x + w, y + h * 0.5, h, hex)
 }
 
-/// Solid pennant from a vertical hoist at `x` to a tip, laid as a fan of strokes: the Windows host
-/// draws no canvas triangles (`ui.CAP_TRIS`).
+/// Solid pennant from a vertical hoist at `x` to a tip, laid as a fan of strokes: the Windows and
+/// Linux hosts do not advertise `ui.CAP_TRIS`.
 fn pennant(mut c: ui.canvas.Ctx, x: f32, top: f32, bottom: f32, tip_x: f32, hex: u32) {
     let ribs: u32 = 6
     let step = (bottom - top) / ribs.to_f32()

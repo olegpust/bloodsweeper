@@ -364,3 +364,17 @@ test "switching presets lays the board out for the new window" {
     assert r.scene.rect_of(node(["root", "content"])) == .Some(ui.Rect.new(0.0, 0.0, size.w, size.h))
     assert r.scene.rect_of(board_id()) is .Some(b) && b.x == 8.0 && b.w == 720.0
 }
+
+@tag("native")
+test "larger viewports center the board and keep cell hit testing aligned" {
+    let r = Rig.new()
+    let size = bloodsweeper.window_size(r.state.game.config())
+    bloodsweeper.resize_scene(mut r.scene, ui.Size { w: 904.0, h: 704.0 })
+    r.frame()
+    let expected_x = (904.0 - size.w) * 0.5
+    let expected_y = (704.0 - size.h) * 0.5
+    assert r.scene.rect_of(node(["root", "content"])) == .Some(ui.Rect.new(expected_x, expected_y, size.w, size.h))
+    let (px, py) = cell_point(r, 4, 4)
+    r.event(ui.engine.EV_DOWN, button_bits(.Right), wire(px), wire(py))
+    assert r.state.game.cell_view(4, 4) == .Flagged
+}

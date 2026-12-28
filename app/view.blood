@@ -249,7 +249,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let size = window_size(s.game.config())
     let root = v.style(ui.Style { bg: .Some(bloodsweeper.theme.rgb(bloodsweeper.theme.CANVAS)), pad: ui.Insets.zero() })
     bind_keys(s, mut v)
-    v.col("root", ui.Box { style: root, h: .Fill, align: .Center }) { mut v =>
+    v.col("root", ui.Box { style: root, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("content", ui.Box { gap: GAP, pad: ui.Insets.all(PAD), ..fixed(size.w, size.h) }) { mut v =>
             draw_bar(s, mut v)
             draw_header(s, mut v)

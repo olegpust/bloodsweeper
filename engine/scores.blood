@@ -49,16 +49,46 @@ pub fn BestTimes.reset(mut s: BestTimes) {
     s.expert_ms = .None
 }
 
-/// Path of the scores file: `%LOCALAPPDATA%\bloodsweeper\scores.json`, with
-/// POSIX and bare-relative fallbacks when the environment lacks it.
+/// Resolves the default scores file path for `os` from the current environment:
+/// - Windows: `%LOCALAPPDATA%\bloodsweeper\scores.json`, falling back to `$HOME/.bloodsweeper/scores.json`.
+/// - macOS: `$HOME/Library/Application Support/bloodsweeper/scores.json`.
+/// - Linux / other POSIX (XDG Base Directory Specification): `$XDG_DATA_HOME/bloodsweeper/scores.json`
+///   when `XDG_DATA_HOME` is an absolute path, falling back to `$HOME/.local/share/bloodsweeper/scores.json`.
+/// Falls back to `"scores.json"` when no home/data directory is available.
+pub fn default_scores_path_for(os: std.os.Os) -> str needs { std.sys.Env } {
+    match os {
+        .Windows => {
+            if std.sys.Env.var("LOCALAPPDATA") is .Some(dir) && !dir.is_empty() {
+                return std.path.join(std.path.join(dir, "bloodsweeper"), "scores.json")
+            }
+            if std.sys.Env.var("HOME") is .Some(dir) && !dir.is_empty() {
+                return std.path.join(std.path.join(dir, ".bloodsweeper"), "scores.json")
+            }
+            "scores.json"
+        }
+        .MacOs => {
+            if std.sys.Env.var("HOME") is .Some(dir) && !dir.is_empty() {
+                let app_support = std.path.join(std.path.join(dir, "Library"), "Application Support")
+                return std.path.join(std.path.join(app_support, "bloodsweeper"), "scores.json")
+            }
+            "scores.json"
+        }
+        _ => {
+            if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && std.path.is_abs(dir) {
+                return std.path.join(std.path.join(dir, "bloodsweeper"), "scores.json")
+            }
+            if std.sys.Env.var("HOME") is .Some(dir) && !dir.is_empty() {
+                let share = std.path.join(std.path.join(dir, ".local"), "share")
+                return std.path.join(std.path.join(share, "bloodsweeper"), "scores.json")
+            }
+            "scores.json"
+        }
+    }
+}
+
+/// Path of the scores file for the current target OS (`std.os.target()`).
 pub fn default_scores_path() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("LOCALAPPDATA") is .Some(dir) && !dir.is_empty() {
-        return std.path.join(std.path.join(dir, "bloodsweeper"), "scores.json")
-    }
-    if std.sys.Env.var("HOME") is .Some(dir) && !dir.is_empty() {
-        return std.path.join(std.path.join(dir, ".bloodsweeper"), "scores.json")
-    }
-    "scores.json"
+    default_scores_path_for(std.os.target())
 }
 
 /// Loads best times from `path`. A missing, unreadable, or corrupt file

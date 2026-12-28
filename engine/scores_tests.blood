@@ -123,52 +123,87 @@ test "format_time_ms pads the millisecond fraction to three digits" {
     assert engine.scores.format_time_ms(18_446_744_073_709_551_615u64) == "18446744073709551.615s"
 }
 
-test "default scores path prefers LOCALAPPDATA" {
+test "Windows scores path prefers LOCALAPPDATA, then HOME, then relative" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("LOCALAPPDATA", "C:\\Users\\sweeper\\AppData\\Local")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/sweeper/.xdg")
         std.sys.Env.Test.set("HOME", "/home/sweeper")
         let expected = std.path.join(std.path.join("C:\\Users\\sweeper\\AppData\\Local", "bloodsweeper"), "scores.json")
-        assert engine.scores.default_scores_path() == expected
-    }
-}
+        assert engine.scores.default_scores_path_for(.Windows) == expected
 
-test "default scores path falls back to HOME and then a relative file" {
-    provide { std.sys.Env.Test } {
-        std.sys.Env.Test.set("HOME", "/home/sweeper")
-        let expected = std.path.join(std.path.join("/home/sweeper", ".bloodsweeper"), "scores.json")
-        assert engine.scores.default_scores_path() == expected
-
-        // An empty LOCALAPPDATA does not count as set.
+        // An empty LOCALAPPDATA falls back to HOME/.bloodsweeper/scores.json.
         std.sys.Env.Test.set("LOCALAPPDATA", "")
-        assert engine.scores.default_scores_path() == expected
+        let home_expected = std.path.join(std.path.join("/home/sweeper", ".bloodsweeper"), "scores.json")
+        assert engine.scores.default_scores_path_for(.Windows) == home_expected
 
-        // An empty HOME does not count as set either.
+        // An empty HOME falls back to a relative filename.
         std.sys.Env.Test.set("HOME", "")
-        assert engine.scores.default_scores_path() == "scores.json"
+        assert engine.scores.default_scores_path_for(.Windows) == "scores.json"
 
         std.sys.Env.Test.unset("HOME")
         std.sys.Env.Test.unset("LOCALAPPDATA")
-        assert engine.scores.default_scores_path() == "scores.json"
+        assert engine.scores.default_scores_path_for(.Windows) == "scores.json"
 
-        // Both unset but a non-empty LOCALAPPDATA wins over an empty HOME.
+        // A non-empty LOCALAPPDATA wins over an empty HOME.
         std.sys.Env.Test.set("HOME", "")
         std.sys.Env.Test.set("LOCALAPPDATA", "C:\\Local")
         let local_expected = std.path.join(std.path.join("C:\\Local", "bloodsweeper"), "scores.json")
-        assert engine.scores.default_scores_path() == local_expected
+        assert engine.scores.default_scores_path_for(.Windows) == local_expected
     }
 }
 
-test "default scores path with only LOCALAPPDATA or only HOME" {
+test "Linux scores path follows XDG Base Directory Specification" {
     provide { std.sys.Env.Test } {
-        std.sys.Env.Test.set("HOME", "/home/solo")
-        std.sys.Env.Test.unset("LOCALAPPDATA")
-        let home_expected = std.path.join(std.path.join("/home/solo", ".bloodsweeper"), "scores.json")
-        assert engine.scores.default_scores_path() == home_expected
+        // Prefers an absolute XDG_DATA_HOME and ignores LOCALAPPDATA.
+        std.sys.Env.Test.set("LOCALAPPDATA", "C:\\Users\\sweeper\\AppData\\Local")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/var/lib/sweeper-data")
+        std.sys.Env.Test.set("HOME", "/home/sweeper")
+        assert engine.scores.default_scores_path_for(.Linux) == "/var/lib/sweeper-data/bloodsweeper/scores.json"
+
+        // Relative XDG_DATA_HOME is ignored per XDG spec and falls back to $HOME/.local/share.
+        std.sys.Env.Test.set("XDG_DATA_HOME", "relative/data")
+        assert engine.scores.default_scores_path_for(.Linux) == "/home/sweeper/.local/share/bloodsweeper/scores.json"
+
+        // Empty XDG_DATA_HOME falls back to $HOME/.local/share.
+        std.sys.Env.Test.set("XDG_DATA_HOME", "")
+        assert engine.scores.default_scores_path_for(.Linux) == "/home/sweeper/.local/share/bloodsweeper/scores.json"
+
+        // Unset XDG_DATA_HOME uses $HOME/.local/share.
+        std.sys.Env.Test.unset("XDG_DATA_HOME")
+        assert engine.scores.default_scores_path_for(.Linux) == "/home/sweeper/.local/share/bloodsweeper/scores.json"
+
+        // Empty or unset HOME falls back to a bare relative file.
+        std.sys.Env.Test.set("HOME", "")
+        assert engine.scores.default_scores_path_for(.Linux) == "scores.json"
+
+        std.sys.Env.Test.unset("HOME")
+        assert engine.scores.default_scores_path_for(.Linux) == "scores.json"
     }
+}
+
+test "macOS scores path uses Application Support and falls back to relative" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/Users/sweeper")
+        assert engine.scores.default_scores_path_for(.MacOs) == "/Users/sweeper/Library/Application Support/bloodsweeper/scores.json"
+
+        std.sys.Env.Test.set("HOME", "")
+        assert engine.scores.default_scores_path_for(.MacOs) == "scores.json"
+    }
+}
+
+test "default_scores_path matches the active target OS" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("LOCALAPPDATA", "C:\\Local")
-        let local_expected = std.path.join(std.path.join("C:\\Local", "bloodsweeper"), "scores.json")
-        assert engine.scores.default_scores_path() == local_expected
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg/data")
+        std.sys.Env.Test.set("HOME", "/home/sweeper")
+        assert engine.scores.default_scores_path() == engine.scores.default_scores_path_for(std.os.target())
+
+        std.sys.Env.Test.unset("XDG_DATA_HOME")
+        std.sys.Env.Test.unset("LOCALAPPDATA")
+        assert engine.scores.default_scores_path() == engine.scores.default_scores_path_for(std.os.target())
+
+        std.sys.Env.Test.unset("HOME")
+        assert engine.scores.default_scores_path() == "scores.json"
     }
 }
 

@@ -11,6 +11,14 @@ fn flush_scores(mut s: AppState, path: str) needs { std.sys.Fs, std.sys.Stdio } 
     }
 }
 
+/// Applies the minimum window size without overriding a compositor-assigned viewport.
+fn apply_min_size(mut r: ui.app.Runner<ui.app.Main, Msg>, size: ui.Size) needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(open) = r.take_slot(slot) else { return }
+    let _ = open.sh.set_min_size(size.w, size.h)
+    r.restore_slot(slot, move open)
+}
+
 /// Fits the open window to `size`. The minimum goes first so shrinking is not clamped by the old one.
 /// Hosts send no resize event for a programmatic resize, so the scene is told directly.
 fn fit_window(mut r: ui.app.Runner<ui.app.Main, Msg>, size: ui.Size) needs { ui.WindowHost } {
@@ -58,6 +66,7 @@ pub fn main() -> u8 {
         ) {
             if !opened {
                 if !r.is_open(ui.app.MAIN) { return 2 }
+                apply_min_size(mut r, fitted)
                 opened = true
             }
             let want = window_size(state.game.config())
