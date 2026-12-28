@@ -19,7 +19,7 @@
      11. SHA256SUMS and the .sha256 file are written and self-verified.
 
     Outputs in -OutDir (default: dist/, relative to the repo root):
-      bloodsweeper-<ver>-windows-x64.zip          bloodsweeper.exe + README.md (+ LICENSE if present)
+      bloodsweeper-<ver>-windows-x64.zip          bloodsweeper.exe + README.md + LICENSE + THIRD-PARTY-NOTICES.md
       bloodsweeper-<ver>-windows-x64.zip.sha256   "<sha256>  <file>"
       SHA256SUMS                                  "<sha256>  <file>" lines (standard sha256sum format)
       RELEASE_NOTES.md                            rendered from tools/release-notes.template.md
@@ -372,16 +372,64 @@ try {
     }
 
     # --- Gate 10: stage + zip ------------------------------------------------
+    $bloodBinDir = Split-Path -Parent $blood
+    $bloodParent = Split-Path -Parent $bloodBinDir
+    $bloodRoot = $null
+    foreach ($cand in @($bloodParent, $bloodBinDir)) {
+        if ($cand -and (Test-Path -LiteralPath (Join-Path $cand 'LICENSE')) -and
+            (Test-Path -LiteralPath (Join-Path $cand 'THIRD-PARTY-NOTICES.md')) -and
+            (Test-Path -LiteralPath (Join-Path $cand 'UNICODE-LICENSE.txt'))) {
+            $bloodRoot = $cand
+            break
+        }
+    }
+    if (-not $bloodRoot) {
+        throw "Blood license texts (LICENSE, THIRD-PARTY-NOTICES.md, UNICODE-LICENSE.txt) not found near $blood"
+    }
+
+    $license = Join-Path $RepoRoot 'LICENSE'
+    if (-not (Test-Path -LiteralPath $license)) {
+        throw "Root LICENSE file missing: $license"
+    }
+
+    $noticesBuilder = New-Object System.Text.StringBuilder
+    [void]$noticesBuilder.AppendLine("# Third-party notices")
+    [void]$noticesBuilder.AppendLine()
+    [void]$noticesBuilder.AppendLine("Bloodsweeper $Version (Windows x64) is compiled with the Blood $BloodVersion toolchain.")
+    [void]$noticesBuilder.AppendLine("The notices below are the license texts shipped by the Blood project.")
+    [void]$noticesBuilder.AppendLine()
+    [void]$noticesBuilder.AppendLine("## Blood $BloodVersion")
+    [void]$noticesBuilder.AppendLine()
+    [void]$noticesBuilder.AppendLine("Source: https://github.com/anomalyco/blood (release v$BloodVersion). Texts from the release archive.")
+    [void]$noticesBuilder.AppendLine()
+    foreach ($entry in @(
+        @{ Heading = 'LICENSE'; File = 'LICENSE' },
+        @{ Heading = 'UNICODE-LICENSE.txt'; File = 'UNICODE-LICENSE.txt' },
+        @{ Heading = 'THIRD-PARTY-NOTICES.md (Blood)'; File = 'THIRD-PARTY-NOTICES.md' }
+    )) {
+        $srcPath = Join-Path $bloodRoot $entry.File
+        $text = [IO.File]::ReadAllText($srcPath, [Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($text)) { throw "Empty Blood license file: $srcPath" }
+        if ($text -match '(?m)^~~~~~') { throw "Blood license text contains tilde fence: $srcPath" }
+        [void]$noticesBuilder.AppendLine("### $($entry.Heading)")
+        [void]$noticesBuilder.AppendLine()
+        [void]$noticesBuilder.AppendLine("~~~~~text")
+        [void]$noticesBuilder.Append($text.TrimEnd("`r", "`n"))
+        [void]$noticesBuilder.AppendLine()
+        [void]$noticesBuilder.AppendLine("~~~~~")
+        [void]$noticesBuilder.AppendLine()
+    }
+    $noticesPath = Join-Path $stageDir 'THIRD-PARTY-NOTICES.md'
+    Write-Utf8NoBom $noticesPath $noticesBuilder.ToString()
+
     $stagedFiles = New-Object System.Collections.ArrayList
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $stageDir "$AppName.exe")
     [void]$stagedFiles.Add((Join-Path $stageDir "$AppName.exe"))
     Copy-Item -LiteralPath (Join-Path $RepoRoot 'README.md') -Destination (Join-Path $stageDir 'README.md')
     [void]$stagedFiles.Add((Join-Path $stageDir 'README.md'))
-    $license = Join-Path $RepoRoot 'LICENSE'
-    if (Test-Path -LiteralPath $license) {
-        Copy-Item -LiteralPath $license -Destination (Join-Path $stageDir 'LICENSE')
-        [void]$stagedFiles.Add((Join-Path $stageDir 'LICENSE'))
-    }
+    Copy-Item -LiteralPath $license -Destination (Join-Path $stageDir 'LICENSE')
+    [void]$stagedFiles.Add((Join-Path $stageDir 'LICENSE'))
+    [void]$stagedFiles.Add($noticesPath)
 
     $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try {

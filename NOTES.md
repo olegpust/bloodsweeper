@@ -10,7 +10,7 @@ Classic `winmine.exe` earned its legendary status: it was a tiny, snappy ~120 KB
 
 | Dimension | Classic Windows XP (`winmine.exe`) | Bloodsweeper (Blood `v0.0.25`) |
 |---|---|---|
-| **Binary & Assets** | ~120 KB 32-bit Win32 PE using OS GDI/User32 bitmap resources (Windows-only) | **1.60 MiB** (`1,680,384` bytes) standalone native binary; **0 external image/font/asset files** |
+| **Binary & Assets** | ~120 KB 32-bit Win32 PE using OS GDI/User32 bitmap resources (Windows-only) | **~1.62 MiB** standalone native binary (incl. embedded `.ico` & GUI subsystem); **0 external image/font/asset files** |
 | **Rendering Pipeline** | CPU GDI `BitBlt` fixed-pixel 16×16 bitmaps (blurry under modern HiDPI scaling) | Native **Direct3D 12** (Windows) / **Vulkan via `wgpu`** (Linux), crisp HiDPI procedural vectors, `.Instant` motion (zero animations), **`0.26 ms` median GPU submit** |
 | **Idle CPU/GPU Usage** | Event-driven Win32 paint + `1s` `WM_TIMER` | Event-driven `pkg/ui` scene (`0` idle repaints; timer sleeps until exact next second boundary) |
 | **Board Generation & Flood Fill** | 2D fixed array + recursive flood fill (fixed max `30×24`) | Flat L1-resident byte arrays + **zero-allocation iterative BFS** (`1.47 µs` Beginner, `10.1 µs` Expert, `37.4 µs` full 1,499-cell flood fill on `50×30`) |

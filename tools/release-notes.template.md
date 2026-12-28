@@ -8,20 +8,20 @@ Prebuilt binaries are ready to run — no installer, no Blood toolchain, and no 
 
 ## Highlights
 
-- Classic Windows XP rules: Beginner, Intermediate, Expert and Custom boards, first-click mine relocation, optional `?` marks, and classic win/loss states.
-- Fast engine: zero-allocation flood fill and reset, with the whole board kept in flat byte arrays.
-- Native GPU rendering (Direct3D 12 on Windows, Vulkan/wgpu on Linux) with procedural Blood-styled assets and no external image files.
-- Personal bests saved silently per preset, with an inline `NEW BEST` badge and no blocking dialogs.
+- **MIT licensed + full third-party notices**: Added repository `LICENSE` and bundled `LICENSE` + `THIRD-PARTY-NOTICES.md` across both Windows and Linux release archives.
+- **No-console Windows GUI binary**: Native Direct3D 12 `bloodsweeper.exe` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`) with embedded Blood sea-mine icon and PE `VERSIONINFO` — double-click and play with zero console window.
+- **Self-contained Linux tarballs (`x86_64` & `arm64`)**: Bundled `lib/libwgpu_native.so` via `$ORIGIN/../lib` RUNPATH plus Freedesktop `.desktop` entry and SVG icon.
+- **Classic Windows XP Minesweeper rules & speed**: Beginner, Intermediate, Expert, and Custom (`9×9`–`50×30`), zero-allocation iterative BFS (`1.47 µs` Beginner / `10.1 µs` Expert), 3-way chording, `R`/`Space`/`F2` instant restart, and silent millisecond personal bests.
 
 ## Download & Run
 
 | File | Purpose |
 |---|---|
-| `{{ZIP_NAME}}` | Standalone Windows x64 `bloodsweeper.exe` and `README.md` |
+| `{{ZIP_NAME}}` | Standalone Windows x64 `bloodsweeper.exe`, `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md` |
 | `SHA256SUMS` | SHA-256 checksum for the Windows archive |
 | `{{ZIP_NAME}}.sigstore.json` | Build provenance attestation for Windows (Sigstore) |
-| `bloodsweeper-{{VERSION}}-linux-x86_64.tar.gz` | Self-contained Linux x86_64 archive (`bin/bloodsweeper` + bundled `lib/libwgpu_native.so` + `.desktop` + `.svg`) |
-| `bloodsweeper-{{VERSION}}-linux-arm64.tar.gz` | Self-contained Linux arm64 archive (`bin/bloodsweeper` + bundled `lib/libwgpu_native.so` + `.desktop` + `.svg`) |
+| `bloodsweeper-{{VERSION}}-linux-x86_64.tar.gz` | Self-contained Linux x86_64 archive (`bin/bloodsweeper`, bundled `lib/libwgpu_native.so`, `.desktop`, `.svg`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`) |
+| `bloodsweeper-{{VERSION}}-linux-arm64.tar.gz` | Self-contained Linux arm64 archive (`bin/bloodsweeper`, bundled `lib/libwgpu_native.so`, `.desktop`, `.svg`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`) |
 | `SHA256SUMS-linux` | SHA-256 checksums for the Linux archives |
 | `bloodsweeper-{{VERSION}}-linux-*.tar.gz.sigstore.json` | Build provenance attestations for Linux (Sigstore) |
 

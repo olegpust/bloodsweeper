@@ -3,22 +3,17 @@
 ## Project Goal
 **Bloodsweeper** is a classic Windows XP–style Minesweeper written in **Blood (`v0.0.25`)** using Blood's native GPU UI (`pkg/ui`), styled in Blood's dark-first crimson aesthetic, and engineered to be **extremely quick** (instant cold launch, zero animations, zero-allocation flood-fill, right mouse-down flagging, 3-way chording, single-key instant restart).
 
-## Workspace Layout (`D:\bloodsweeper`)
-- `engine/` (`bloodsweeper_engine`) — Pure game engine, XP ruleset, flat cache-friendly board, score persistence, unit/property tests & performance benchmark. **Owned by DeepSeek V4.1.**
-- `app/` (`bloodsweeper`) — Native GPU UI (`pkg/ui` + `ui.app`), Blood-styled procedural assets, input/chording, HUD, dialogs, headless UI tests. **Owned by Claude Opus 5.6.**
+## Workspace Layout
+- `engine/` (`bloodsweeper_engine`) — Pure game engine, classic Windows XP ruleset, flat cache-friendly board, score persistence, unit/property tests, and benchmarks.
+- `app/` (`bloodsweeper`) — Native GPU UI (`pkg/ui` + `ui.app`), Blood-styled procedural assets, input/chording, HUD, dialogs, and headless UI tests.
 
-**Strict ownership rule:**
-- DeepSeek V4.1 edits ONLY files inside `D:\bloodsweeper\engine\`.
-- Claude Opus 5.6 edits ONLY files inside `D:\bloodsweeper\app\`.
-- Neither agent modifies `workspace.blood` or the other agent's package unless explicitly instructed. Both agents code against the exact public API contract below.
+The engine package has zero UI dependencies; `app/` interacts with `engine/` exclusively through the public API below.
 
 ---
 
-## Blood v0.0.25 Toolchain Notes
-- `blood.exe` is at `%LOCALAPPDATA%\Programs\Blood\bin\blood.exe` (also on user `PATH`).
-- Full Blood skill & syntax guide: `%LOCALAPPDATA%\Programs\Blood\share\blood\skill\SKILL.md`
+## Blood v0.0.25 Toolchain
 - Built-in guides: `blood guide`, `blood guide std`, `blood guide ui`, `blood guide testing`.
-- Inner loop: `blood check` and `blood test` (use `--engine vm` if native linker is still installing).
+- Verification loop: `blood check`, `blood lint`, `blood test --engine native`.
 
 ---
 
@@ -86,7 +81,7 @@
 - `pub fn BestTimes.get(s: BestTimes, preset: engine.Preset) -> Option<u64>`
 - `pub fn BestTimes.record(mut s: BestTimes, preset: engine.Preset, elapsed_ms: u64) -> bool` (returns `true` on new PB for Beginner/Intermediate/Expert; `false` for Custom or slower/equal)
 - `pub fn BestTimes.reset(mut s: BestTimes)`
-- `pub fn default_scores_path() -> str needs { std.sys.Env }` (`%LOCALAPPDATA%\bloodsweeper\scores.json`)
+- `pub fn default_scores_path() -> str needs { std.sys.Env }` (Windows: `%LOCALAPPDATA%\bloodsweeper\scores.json`; Linux: `$XDG_DATA_HOME/bloodsweeper/scores.json` or `$HOME/.local/share/bloodsweeper/scores.json`; macOS: `$HOME/Library/Application Support/bloodsweeper/scores.json`)
 - `pub fn load_scores(path: str) -> BestTimes needs { std.sys.Fs }`
 - `pub fn save_scores(path: str, scores: BestTimes) needs { std.sys.Fs } fails { std.sys.IoError }`
 - `pub fn format_time_ms(ms: u64) -> str`

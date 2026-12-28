@@ -28,6 +28,7 @@
 #     share/applications/bloodsweeper.desktop
 #     share/icons/hicolor/scalable/apps/bloodsweeper.svg
 #     README.md
+#     LICENSE
 #     THIRD-PARTY-NOTICES.md                             Blood + wgpu-native license texts
 #
 # Gates, in order (fail-closed):
@@ -173,6 +174,8 @@ cp "$WGPU_PREFIX/lib/libwgpu_native.so" "$ROOT/lib/libwgpu_native.so"
 cp "$REPO_ROOT/packaging/$APP_NAME.desktop" "$ROOT/share/applications/$APP_NAME.desktop"
 cp "$REPO_ROOT/packaging/$APP_NAME.svg" "$ROOT/share/icons/hicolor/scalable/apps/$APP_NAME.svg"
 cp "$REPO_ROOT/README.md" "$ROOT/README.md"
+[ -s "$REPO_ROOT/LICENSE" ] || die "root LICENSE file missing: $REPO_ROOT/LICENSE"
+cp "$REPO_ROOT/LICENSE" "$ROOT/LICENSE"
 
 # THIRD-PARTY-NOTICES.md: Blood (runtime, compiled into the executable) and wgpu-native (bundled).
 # Text is fenced with tildes; refuse to emit it if a fence line would close the block early.
@@ -244,6 +247,7 @@ EXPECTED_FILES=(
     "share/applications/$APP_NAME.desktop"
     "share/icons/hicolor/scalable/apps/$APP_NAME.svg"
     "README.md"
+    "LICENSE"
     "THIRD-PARTY-NOTICES.md"
 )
 ACTUAL_FILES="$(cd "$STAGE" && find "$NAME" -type f | sed "s#^$NAME/##" | LC_ALL=C sort)"

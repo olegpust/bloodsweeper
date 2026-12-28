@@ -35,7 +35,7 @@ A release ships only when every gate passes. Gates marked **script** are enforce
 | G7 | PE subsystem | Parse PE OptionalHeader (`e_lfanew` -> `PE\0\0` -> OptionalHeader) | PE32+ (`Magic == 0x020B`) and `Subsystem == 2` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`, no console window on double-click; configured via `-Wl,/SUBSYSTEM:WINDOWS` in `app/package.blood`) | script |
 | G8 | Embedded icon | `ExtractAssociatedIcon` vs `app/packaging/bloodsweeper.ico` | The exe's 32px frame matches the icon's 32px frame pixel-for-pixel | script |
 | G9 | Headless GPU render | `bloodsweeper.exe --headless-render <tmp>.png --frames 2` | Exit 0; PNG magic `89 50 4E 47 0D 0A 1A 0A`; non-blank | script |
-| G10 | ZIP contents | read the archive back | Entries are exactly `bloodsweeper.exe`, `README.md` (+ `LICENSE` if present); each byte-identical to the staged file | script |
+| G10 | ZIP contents | read the archive back | Entries are exactly `bloodsweeper.exe`, `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`; each byte-identical to the staged file | script |
 | G11 | Checksums | `SHA256SUMS`, `<zip>.sha256` | Written as `<sha256>  <file>`; self-verified against the archive | script |
 | G12 | Provenance | `gh attestation verify` (after publish) | Attestation verifies for the zip and points at this repo and tag | manual |
 | G13 | Release notes | read `dist/RELEASE_NOTES.md` | Highlights reviewed for this release; Blood version, `x86-64-v3` and unsigned notices present; no `{{…}}` placeholders | script (placeholders) + manual (highlights) |
@@ -55,7 +55,7 @@ Per architecture. `tools/fetch-linux-toolchain.sh` checks the archive digests in
 | L4 | Clean lock | `blood pkg fetch`, then `git diff --exit-code -- package.lock` |
 | L5 | Check, lint, test | `blood check`, `blood lint` (0 findings), `blood test --engine native` (67/67 at 0.1.1) |
 | L6 | Release build and RUNPATH | `bloodsweeper.main --release` built with `$BLOOD_CC` pointing at a wrapper that adds the wgpu include and library paths; executable is ELF of the right machine type; RUNPATH starts with `$ORIGIN/../lib`. `/usr/local/lib` may follow it as a fallback |
-| L7 | Layout | the archive contains exactly the six files in the layout below |
+| L7 | Layout | the archive contains exactly the seven files in the layout below |
 | L8 | Reproducible archive | a second archive from the same staging tree is byte-identical (`tar --sort=name --mtime=@<commit time> --owner=0 --group=0 --numeric-owner`, `gzip -n`) |
 | L9 | Extracted self-check | the archive is extracted into a fresh temp directory; the `.sha256` file verifies; `ldd` (with `LD_LIBRARY_PATH` unset) resolves `libwgpu_native.so` to the bundled `lib/libwgpu_native.so`; no library is `not found` |
 | L10 | Headless GPU render | `bin/bloodsweeper --headless-render <tmp>.png --frames 2` under Mesa lavapipe (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`) exits 0, writes a PNG with signature `89 50 4E 47 0D 0A 1A 0A`, and samples at least two colours |
@@ -70,7 +70,7 @@ For version `X.Y.Z`:
 
 | File | Contents |
 |---|---|
-| `bloodsweeper-X.Y.Z-windows-x64.zip` | `bloodsweeper.exe` and `README.md` at the archive root (plus `LICENSE` when the repo has one) |
+| `bloodsweeper-X.Y.Z-windows-x64.zip` | `bloodsweeper.exe`, `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md` at the archive root |
 | `bloodsweeper-X.Y.Z-windows-x64.zip.sha256` | `<sha256>  bloodsweeper-X.Y.Z-windows-x64.zip` (CI only, for local use) |
 | `bloodsweeper-X.Y.Z-windows-x64.zip.sigstore.json` | Sigstore build-provenance bundle (`actions/attest-build-provenance`) |
 | `SHA256SUMS` | Standard `sha256sum` format; lists the zip |
@@ -82,7 +82,7 @@ Linux adds, for each architecture `ARCH` in `x86_64` and `arm64`:
 
 | File | Contents |
 |---|---|
-| `bloodsweeper-X.Y.Z-linux-ARCH.tar.gz` | one top-level directory `bloodsweeper-X.Y.Z-linux-ARCH/` holding `bin/bloodsweeper`, `lib/libwgpu_native.so`, `share/applications/bloodsweeper.desktop`, `share/icons/hicolor/scalable/apps/bloodsweeper.svg`, `README.md`, `THIRD-PARTY-NOTICES.md` |
+| `bloodsweeper-X.Y.Z-linux-ARCH.tar.gz` | one top-level directory `bloodsweeper-X.Y.Z-linux-ARCH/` holding `bin/bloodsweeper`, `lib/libwgpu_native.so`, `share/applications/bloodsweeper.desktop`, `share/icons/hicolor/scalable/apps/bloodsweeper.svg`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` |
 | `bloodsweeper-X.Y.Z-linux-ARCH.tar.gz.sha256` | `<sha256>  bloodsweeper-X.Y.Z-linux-ARCH.tar.gz` (CI artifact, re-verified before publishing) |
 | `bloodsweeper-X.Y.Z-linux-ARCH.tar.gz.sigstore.json` | Sigstore build-provenance bundle for the tarball |
 | `SHA256SUMS-linux` | sorted `sha256sum` lines for both tarballs; `sha256sum -c` verifies them; `SHA256SUMS-linux.sigstore.json` is its bundle |
@@ -141,8 +141,8 @@ Prerequisites: Blood `0.0.25` (`blood --version`), Clang 16+ / `lld-link`, MSVC 
    The workflow then runs the full pipeline and attests the zip. The `release` job creates GitHub Release `vX.Y.Z` with the zip, `.sigstore.json`, and `SHA256SUMS`, using the notes file as the body.
 7. **Verify the published release** (G12 and G14):
    ```powershell
-   gh release view vX.Y.Z --repo OWNER/REPO
-   gh attestation verify .\bloodsweeper-X.Y.Z-windows-x64.zip --repo OWNER/REPO
+   gh release view vX.Y.Z --repo olegpust/bloodsweeper
+   gh attestation verify .\bloodsweeper-X.Y.Z-windows-x64.zip --repo olegpust/bloodsweeper
    ```
    Then download the zip into an empty folder, check it against `SHA256SUMS`, and run `.\bloodsweeper.exe`.
 
@@ -168,7 +168,7 @@ Alternative: run **Actions → windows-release → Run workflow** on the target 
 - **Publishing.** The `linux-release` workflow attests `bloodsweeper-X.Y.Z-linux-x86_64.tar.gz`, `bloodsweeper-X.Y.Z-linux-arm64.tar.gz` and `SHA256SUMS-linux` with `actions/attest-build-provenance@v2`. It stages the `.sigstore.json` bundles and uploads them with the tarballs and `SHA256SUMS-linux`. On a repo that is not private, verify with:
   ```bash
   sha256sum -c SHA256SUMS-linux
-  gh attestation verify ./bloodsweeper-X.Y.Z-linux-x86_64.tar.gz --repo OWNER/REPO
+  gh attestation verify ./bloodsweeper-X.Y.Z-linux-x86_64.tar.gz --repo olegpust/bloodsweeper
   ```
 
 ### Fixing a bad release
@@ -191,10 +191,7 @@ Two pipelines are active: Windows x64 (`windows-release`) and Linux x86_64 and a
 
 ## 6. Known gaps
 
-- **Not run on GitHub yet.** Both workflows were checked for YAML and expression validity (`actionlint`), and the Linux pipeline was run end to end in a local `ubuntu:24.04` container. They have not run on GitHub. Before the first Linux tag, run `linux-release` once with `workflow_dispatch` (publish = false) and check that `ubuntu-24.04-arm` runners are available for the account, and that `clang-20` and `lld-20` install from the runner's apt sources.
-- **arm64 is unverified locally.** The arm64 path is specified and its scripts are shell-checked, but only `ubuntu-24.04-arm` CI exercises the arm64 build, the `ldd` check and the lavapipe render.
-- **Release race.** Both release jobs run on the same tag push. `linux-release` falls back to `gh release upload --clobber` if its create loses a race. `windows-release` has no such fallback. If the Linux job creates the release first, the Windows job takes its update path and is safe. If both create at the same moment, the Windows create can fail. Re-run that job if it does.
-- **Blood headers must come from a system prefix.** Blood's `pkg/ui` refuses C headers outside its package root. Install wgpu-native under `/usr/local`. A prefix such as `/opt/wgpu` fails `blood test` (see README, Linux notes).
-- **Bundled RUNPATH fallback.** The executable's RUNPATH is `$ORIGIN/../lib:/usr/local/lib`. The second entry comes from Blood's `pkg/ui` link flags. The bundled copy always wins because it is first, and the `ldd` gate (L9) checks that. It is a fallback, not a dependency.
-- The attestation step relies on the `bundle-path` output of `actions/attest-build-provenance@v2` for each subject. Confirm that output name on the first run of each workflow.
-- Authenticode signing is not done. Windows releases are unsigned and say so. Linux tarballs carry no signature beyond checksums and Sigstore provenance.
+- **arm64 is verified in CI only.** The arm64 build, `ldd` check, lavapipe headless render, and Sigstore attestation run on GitHub's `ubuntu-24.04-arm` runner; local Docker verification (`tools/verify-linux-docker.sh`) exercises `x86_64`.
+- **Blood headers must come from a system prefix on Linux.** Blood's `pkg/ui` refuses C headers outside its package root. Install wgpu-native under `/usr/local`. A prefix such as `/opt/wgpu` fails `blood test` (see README, Linux notes).
+- **Bundled RUNPATH fallback.** The Linux executable's RUNPATH is `$ORIGIN/../lib:/usr/local/lib`. The second entry comes from Blood's `pkg/ui` link flags. The bundled copy always wins because it is first, and the `ldd` gate (L9) checks that. It is a fallback, not a dependency.
+- **No Authenticode / GPG signing.** Windows releases are unsigned (Windows SmartScreen may warn on first launch) and say so. Both Windows and Linux archives carry SHA-256 checksums and Sigstore SLSA build-provenance attestations on public repositories.

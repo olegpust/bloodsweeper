@@ -1,12 +1,12 @@
 # Bloodsweeper
 
-A fast, dark-first Windows XP–style Minesweeper written in the [Blood](https://blood-lang.org) programming language (`v0.0.25`) using Blood's native GPU UI (`pkg/ui`).
+A fast, dark-first Windows XP–style Minesweeper written in the [Blood](https://blood-lang.org) programming language (`v0.0.25`, pre-alpha; Windows support is experimental upstream) using Blood's native GPU UI (`pkg/ui`).
 
 <p align="center">
   <img src="assets/demo.gif" alt="Bloodsweeper Beginner 10-mine demo" width="380" />
 </p>
 <p align="center">
-  <em>Beginner (9×9, 10 mines) cleared in 8.166s · <a href="assets/bloodsweeper-demo.mp4">Full 30fps MP4</a> · <a href="https://github.com/olegpust/bloodsweeper/releases/latest">Download Windows <code>bloodsweeper.exe</code></a></em>
+  <em>Beginner (9×9, 10 mines) cleared in 8.166s · <a href="assets/bloodsweeper-demo.mp4">Full 30fps MP4</a> · <a href="https://github.com/olegpust/bloodsweeper/releases/latest">Download (Windows &amp; Linux)</a></em>
 </p>
 
 ## Download & Run (Zero Build Dependencies)
@@ -15,7 +15,7 @@ Prebuilt releases are on [GitHub Releases](https://github.com/olegpust/bloodswee
 
 | Platform | Download | You need |
 |---|---|---|
-| **Windows x64** | `bloodsweeper-<version>-windows-x64.zip` | Windows 10/11 x64, an `x86-64-v3` CPU, and a Direct3D 12 driver. Extract it and double-click `bloodsweeper.exe`. No installer and no external DLLs. The binary is unsigned; verify it with `SHA256SUMS` and Sigstore provenance. |
+| **Windows x64** | `bloodsweeper-<version>-windows-x64.zip` | Windows 10/11 x64, an `x86-64-v3` CPU, and a Direct3D 12 driver. Extract it and double-click `bloodsweeper.exe` (no installer, no external DLLs, no console window). The binary is **unsigned**, so Windows SmartScreen may warn on first launch; verify it with `SHA256SUMS` and Sigstore provenance. |
 | **Linux x86_64** | `bloodsweeper-<version>-linux-x86_64.tar.gz` | A Wayland or X11 desktop and a Vulkan driver. |
 | **Linux arm64** | `bloodsweeper-<version>-linux-arm64.tar.gz` | A Wayland or X11 desktop and a Vulkan driver. |
 
@@ -38,7 +38,7 @@ Verify a download with the checksum files (`SHA256SUMS` on Windows, `SHA256SUMS-
 
 ## Speed vs. Classic Minesweeper
 
-Classic Windows XP `winmine.exe` was remarkably lean (~120 KB 32-bit Win32 GDI). Bloodsweeper keeps that zero-bloat spirit in a self-contained **1.60 MiB** native binary while bringing modern systems speed, HiDPI GPU rendering, and speedrun ergonomics:
+Classic Windows XP `winmine.exe` was remarkably lean (~120 KB 32-bit Win32 GDI). Bloodsweeper keeps that zero-bloat spirit in a self-contained **~1.62 MiB** native binary while bringing modern systems speed, HiDPI GPU rendering, and speedrun ergonomics:
 
 | | Windows XP (`winmine.exe`) | Bloodsweeper (`blood v0.0.25`) |
 |---|---|---|
@@ -121,3 +121,7 @@ Notes for Linux:
 - `pkg/ui` opens a native Wayland window when `WAYLAND_DISPLAY` is set and falls back to X11 (`DISPLAY`) automatically; both require a working Vulkan driver.
 - Blood's `pkg/ui` refuses C headers outside its package root unless they live under a system prefix. Install wgpu-native under `/usr/local` (or another system prefix). A prefix such as `/opt/wgpu` fails `blood test` with "outside package root".
 - To smoke-test rendering without a display server (e.g. in CI with `mesa-vulkan-drivers` lavapipe): `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json ./bloodsweeper --headless-render out.png --frames 2`.
+
+## License
+
+Bloodsweeper is licensed under the [MIT License](LICENSE). Release archives include `LICENSE` and `THIRD-PARTY-NOTICES.md` covering Blood (`v0.0.25`) and, on Linux, bundled `wgpu-native`.
