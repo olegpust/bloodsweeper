@@ -12,10 +12,11 @@
       4. blood check, blood lint, blood test --engine native (unless -SkipTests).
       5. Release build: blood build bloodsweeper.main --release.
       6. PE VERSIONINFO (ProductName, FileDescription, FileVersion, ProductVersion) matches manifests.
-      7. Embedded icon matches app/packaging/bloodsweeper.ico (32px frame pixel-for-pixel).
-      8. Headless GPU smoke render produces a valid, non-blank PNG.
-      9. ZIP is created and its entries are read back and compared byte-for-byte (SHA-256).
-     10. SHA256SUMS and the .sha256 file are written and self-verified.
+      7. PE OptionalHeader is PE32+ (Magic 0x020B) with Subsystem = 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI).
+      8. Embedded icon matches app/packaging/bloodsweeper.ico (32px frame pixel-for-pixel).
+      9. Headless GPU smoke render produces a valid, non-blank PNG.
+     10. ZIP is created and its entries are read back and compared byte-for-byte (SHA-256).
+     11. SHA256SUMS and the .sha256 file are written and self-verified.
 
     Outputs in -OutDir (default: dist/, relative to the repo root):
       bloodsweeper-<ver>-windows-x64.zip          bloodsweeper.exe + README.md (+ LICENSE if present)
@@ -161,12 +162,40 @@ function Read-IcoFrameBitmap {
     throw "ICO has no ${Width}px frame: $IcoPath"
 }
 
+function Read-PeSubsystemInfo {
+    param([string]$Path)
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+        throw "Not a valid PE file (missing MZ header): $Path"
+    }
+    $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+    if ($peOffset -lt 64 -or ($peOffset + 24) -gt $bytes.Length) {
+        throw ("Invalid PE header offset (0x{0:X}): {1}" -f $peOffset, $Path)
+    }
+    if ($bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or $bytes[$peOffset + 2] -ne 0x00 -or $bytes[$peOffset + 3] -ne 0x00) {
+        throw ("Missing PE signature at 0x{0:X}: {1}" -f $peOffset, $Path)
+    }
+    $sizeOfOptionalHeader = [BitConverter]::ToUInt16($bytes, $peOffset + 20)
+    $optOffset = $peOffset + 24
+    if ($sizeOfOptionalHeader -lt 70 -or ($optOffset + 70) -gt $bytes.Length) {
+        throw "PE OptionalHeader too small ($sizeOfOptionalHeader bytes): $Path"
+    }
+    return [PSCustomObject]@{
+        PeOffset            = $peOffset
+        Magic               = [BitConverter]::ToUInt16($bytes, $optOffset)
+        AddressOfEntryPoint = [BitConverter]::ToUInt32($bytes, $optOffset + 16)
+        Subsystem           = [BitConverter]::ToUInt16($bytes, $optOffset + 68)
+    }
+}
+
 function Invoke-Native {
     param([string]$Gate, [string]$Exe, [string[]]$Arguments)
     Write-Host ("==> {0}: {1} {2}" -f $Gate, (Split-Path -Leaf $Exe), ($Arguments -join ' '))
-    & $Exe @Arguments
+    # Pipe stdout to Out-Host so PowerShell (5.1 and 7+) waits synchronously and
+    # populates $LASTEXITCODE even for IMAGE_SUBSYSTEM_WINDOWS_GUI executables.
+    & $Exe @Arguments | Out-Host
     $code = $LASTEXITCODE
-    if ($code -ne 0) { throw "$Gate failed (exit code $code)" }
+    if ($null -eq $code -or $code -ne 0) { throw "$Gate failed (exit code $code)" }
     Write-Gate $Gate
 }
 
@@ -283,7 +312,17 @@ try {
     if ((Normalize-FileVersion $vi.ProductVersion) -ne $wantVer) { throw "ProductVersion '$($vi.ProductVersion)' != '$Version'" }
     Write-Gate 'PE VERSIONINFO' ("ProductName='{0}' FileDescription='{1}' FileVersion={2}" -f $vi.ProductName, $vi.FileDescription, $vi.FileVersion)
 
-    # --- Gate 7: embedded icon -------------------------------------------
+    # --- Gate 7: PE subsystem (Windows GUI, no console window) ------------
+    $pe = Read-PeSubsystemInfo $exePath
+    if ($pe.Magic -ne 0x020B) {
+        throw ("Expected PE32+ OptionalHeader Magic 0x020B, got 0x{0:X4}" -f $pe.Magic)
+    }
+    if ($pe.Subsystem -ne 2) {
+        throw ("Expected PE Subsystem 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI), got {0}" -f $pe.Subsystem)
+    }
+    Write-Gate 'PE subsystem' ("PE32+ Magic=0x{0:X4} Subsystem={1} (IMAGE_SUBSYSTEM_WINDOWS_GUI) Entry=0x{2:X8}" -f $pe.Magic, $pe.Subsystem, $pe.AddressOfEntryPoint)
+
+    # --- Gate 8: embedded icon -------------------------------------------
     # ExtractAssociatedIcon returns the exe's icon (a generic one if none is embedded).
     # Compare its 32px frame pixel-for-pixel with the 32px frame of the source .ico.
     # The reference frame is decoded from the ICO container directly: GDI's Icon(path, size)
@@ -303,7 +342,7 @@ try {
         $exeBmp.Dispose(); $srcBmp.Dispose(); $exeIcon.Dispose()
     }
 
-    # --- Gate 8: headless GPU smoke render -----------------------------------
+    # --- Gate 9: headless GPU smoke render -----------------------------------
     $smokePng = Join-Path ([IO.Path]::GetTempPath()) ("$AppName-smoke-" + [guid]::NewGuid().ToString('N') + '.png')
     try {
         Invoke-Native 'headless render' $exePath @('--headless-render', $smokePng, '--frames', '2')
@@ -332,7 +371,7 @@ try {
         if (Test-Path -LiteralPath $smokePng) { Remove-Item -LiteralPath $smokePng -Force }
     }
 
-    # --- Gate 9: stage + zip ------------------------------------------------
+    # --- Gate 10: stage + zip ------------------------------------------------
     $stagedFiles = New-Object System.Collections.ArrayList
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $stageDir "$AppName.exe")
     [void]$stagedFiles.Add((Join-Path $stageDir "$AppName.exe"))
@@ -376,7 +415,7 @@ try {
     finally { $zipRead.Dispose() }
     Write-Gate 'zip contents' ("{0} ({1} entries, byte-identical)" -f $zipName, $expectedNames.Count)
 
-    # --- Gate 10: checksums -------------------------------------------------
+    # --- Gate 11: checksums -------------------------------------------------
     $zipSha = Get-Sha256Lower $zipPath
     $sumLine = "$zipSha  $zipName`n"
     Write-Utf8NoBom "$zipPath.sha256" $sumLine

@@ -26,13 +26,14 @@ A release ships only when every gate passes. Gates marked **script** are enforce
 | G4 | Check / lint / test | `blood check`, `blood lint`, `blood test --engine native` | `ok`, `0 lint findings`, all tests pass (67 at 0.1.0) | script |
 | G5 | Benchmark sanity | `blood bench engine` | Medians near the baseline in [NOTES.md](NOTES.md) (Beginner ≈ 1.5 µs, Expert ≈ 10 µs, full 50×30 flood ≈ 37 µs). A median more than about 1.5× the baseline is a stop: find the cause, or record it in the release notes if intended | manual |
 | G6 | PE metadata | `FileVersionInfo` on the built exe | `ProductName` and `FileDescription` equal the `windows:` values; `FileVersion` and `ProductVersion` equal the release version | script |
-| G7 | Embedded icon | `ExtractAssociatedIcon` vs `app/packaging/bloodsweeper.ico` | The exe's 32px frame matches the icon's 32px frame pixel-for-pixel | script |
-| G8 | Headless GPU render | `bloodsweeper.exe --headless-render <tmp>.png --frames 2` | Exit 0; PNG magic `89 50 4E 47 0D 0A 1A 0A`; non-blank | script |
-| G9 | ZIP contents | read the archive back | Entries are exactly `bloodsweeper.exe`, `README.md` (+ `LICENSE` if present); each byte-identical to the staged file | script |
-| G10 | Checksums | `SHA256SUMS`, `<zip>.sha256` | Written as `<sha256>  <file>`; self-verified against the archive | script |
-| G11 | Provenance | `gh attestation verify` (after publish) | Attestation verifies for the zip and points at this repo and tag | manual |
-| G12 | Release notes | read `dist/RELEASE_NOTES.md` | Highlights reviewed for this release; Blood version, `x86-64-v3` and unsigned notices present; no `{{…}}` placeholders | script (placeholders) + manual (highlights) |
-| G13 | Post-publish check | download the release on a clean machine | `SHA256SUMS` matches; the extracted exe runs and reports the right version | manual |
+| G7 | PE subsystem | Parse PE OptionalHeader (`e_lfanew` -> `PE\0\0` -> OptionalHeader) | PE32+ (`Magic == 0x020B`) and `Subsystem == 2` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`, no console window on double-click; configured via `-Wl,/SUBSYSTEM:WINDOWS` in `app/package.blood`) | script |
+| G8 | Embedded icon | `ExtractAssociatedIcon` vs `app/packaging/bloodsweeper.ico` | The exe's 32px frame matches the icon's 32px frame pixel-for-pixel | script |
+| G9 | Headless GPU render | `bloodsweeper.exe --headless-render <tmp>.png --frames 2` | Exit 0; PNG magic `89 50 4E 47 0D 0A 1A 0A`; non-blank | script |
+| G10 | ZIP contents | read the archive back | Entries are exactly `bloodsweeper.exe`, `README.md` (+ `LICENSE` if present); each byte-identical to the staged file | script |
+| G11 | Checksums | `SHA256SUMS`, `<zip>.sha256` | Written as `<sha256>  <file>`; self-verified against the archive | script |
+| G12 | Provenance | `gh attestation verify` (after publish) | Attestation verifies for the zip and points at this repo and tag | manual |
+| G13 | Release notes | read `dist/RELEASE_NOTES.md` | Highlights reviewed for this release; Blood version, `x86-64-v3` and unsigned notices present; no `{{…}}` placeholders | script (placeholders) + manual (highlights) |
+| G14 | Post-publish check | download the release on a clean machine | `SHA256SUMS` matches; the extracted exe runs and reports the right version | manual |
 
 Use `-SkipTests` only for local iteration. Tagged releases must run the full gate set.
 
@@ -98,7 +99,7 @@ Prerequisites: Blood `0.0.25` (`blood --version`), Clang 16+ / `lld-link`, MSVC 
    git push origin vX.Y.Z
    ```
    The workflow then runs the full pipeline and attests the zip. The `release` job creates GitHub Release `vX.Y.Z` with the zip, `.sigstore.json`, and `SHA256SUMS`, using the notes file as the body.
-7. **Verify the published release** (G11 and G13):
+7. **Verify the published release** (G12 and G14):
    ```powershell
    gh release view vX.Y.Z --repo OWNER/REPO
    gh attestation verify .\bloodsweeper-X.Y.Z-windows-x64.zip --repo OWNER/REPO

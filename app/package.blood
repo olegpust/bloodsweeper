@@ -12,4 +12,9 @@ Package {
         product: "Bloodsweeper"
         description: "Fast dark-first Minesweeper in Blood"
     }
+    ffi: Ffi {
+        windows: Link {
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
 }
