@@ -2,6 +2,13 @@
 
 A fast, dark-first Windows XP–style Minesweeper written in the [Blood](https://blood-lang.org) programming language (`v0.0.25`) using Blood's native GPU UI (`pkg/ui`).
 
+<p align="center">
+  <img src="assets/demo.gif" alt="Bloodsweeper Beginner 10-mine demo" width="380" />
+</p>
+<p align="center">
+  <em>Beginner (9×9, 10 mines) cleared in 8.166s · <a href="assets/bloodsweeper-demo.mp4">Full 30fps MP4</a></em>
+</p>
+
 ## Highlights
 - **Classic Windows XP Minesweeper rules**: Beginner (`9×9`, 10 mines), Intermediate (`16×16`, 40 mines), Expert (`30×16`, 99 mines), Custom (`9×9` to `50×30`), XP first-click mine relocation, optional `?` marks, negative mine counter, and classic win/loss board states.
 - **Built for speed**: zero-allocation iterative flood-fill (~8.3 µs median Expert reset + first click), zero animations (`.Instant` motion), ~0.95 ms redraws on a 50×30 board, and zero external asset I/O.
