@@ -112,10 +112,14 @@ jobs:
 
       - name: Verify, build and package
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $scriptArgs = @()
-          if ($env:GITHUB_REF_TYPE -eq 'tag') { $scriptArgs += @('-Version', $env:GITHUB_REF_NAME) }
-          & ./tools/package-windows.ps1 @scriptArgs
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            & ./tools/package-windows.ps1 -Version $env:RELEASE_VERSION
+          } else {
+            & ./tools/package-windows.ps1
+          }
           if ($LASTEXITCODE -ne 0) { throw "tools/package-windows.ps1 failed (exit $LASTEXITCODE)" }
 
       - name: Attest build provenance (Sigstore)
