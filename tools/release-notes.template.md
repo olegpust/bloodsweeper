@@ -2,6 +2,8 @@
 
 Fast, dark-first Windows XP-style Minesweeper written in Blood `{{BLOOD_VERSION}}`.
 
+**Ready-to-run Windows executable (`bloodsweeper.exe`)**: Download `{{ZIP_NAME}}` below, extract it, and run `bloodsweeper.exe` directly — standalone native `.exe`, no installer, no external DLLs, and no Blood toolchain required.
+
 ## Highlights
 
 - Classic Windows XP rules: Beginner, Intermediate, Expert and Custom boards, first-click mine relocation, optional `?` marks, and classic win/loss states.
@@ -9,11 +11,14 @@ Fast, dark-first Windows XP-style Minesweeper written in Blood `{{BLOOD_VERSION}
 - Native GPU rendering (Direct3D 12) with procedural Blood-styled assets and no external image files.
 - Personal bests saved silently per preset, with an inline `NEW BEST` badge and no blocking dialogs.
 
-## Download
+## Download & Run (Windows x64)
+
+1. Download **`{{ZIP_NAME}}`** from the Assets section below.
+2. Extract the archive and double-click **`bloodsweeper.exe`** to play.
 
 | File | Purpose |
 |---|---|
-| `{{ZIP_NAME}}` | `bloodsweeper.exe` and `README.md` for Windows x64 |
+| `{{ZIP_NAME}}` | Standalone Windows x64 `bloodsweeper.exe` and `README.md` |
 | `SHA256SUMS` | SHA-256 checksums for the archive |
 | `{{ZIP_NAME}}.sigstore.json` | Build provenance attestation (Sigstore) |
 
@@ -38,8 +43,8 @@ if ($actual -eq $expected) { "OK  $zip" } else { "MISMATCH  $zip" }
 
 Expected SHA-256 for `{{ZIP_NAME}}`: `{{ZIP_SHA256}}`
 
-Optional provenance check with the GitHub CLI (replace `OWNER/REPO`):
+Optional provenance check with the GitHub CLI:
 
 ```powershell
-gh attestation verify .\{{ZIP_NAME}} --repo OWNER/REPO
+gh attestation verify .\{{ZIP_NAME}} --repo olegpust/bloodsweeper
 ```

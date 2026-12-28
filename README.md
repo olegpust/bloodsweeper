@@ -6,8 +6,12 @@ A fast, dark-first Windows XP–style Minesweeper written in the [Blood](https:/
   <img src="assets/demo.gif" alt="Bloodsweeper Beginner 10-mine demo" width="380" />
 </p>
 <p align="center">
-  <em>Beginner (9×9, 10 mines) cleared in 8.166s · <a href="assets/bloodsweeper-demo.mp4">Full 30fps MP4</a></em>
+  <em>Beginner (9×9, 10 mines) cleared in 8.166s · <a href="assets/bloodsweeper-demo.mp4">Full 30fps MP4</a> · <a href="https://github.com/olegpust/bloodsweeper/releases/latest">Download Windows <code>bloodsweeper.exe</code></a></em>
 </p>
+
+## Download (Windows x64)
+
+Grab the latest standalone **`bloodsweeper.exe`** from [GitHub Releases](https://github.com/olegpust/bloodsweeper/releases/latest) — download `bloodsweeper-<version>-windows-x64.zip`, extract it, and double-click `bloodsweeper.exe` (no installer, no external DLLs, and no Blood toolchain required; Windows 10/11 x64 with `x86-64-v3` + Direct3D 12; unsigned binary verified via `SHA256SUMS` and Sigstore provenance).
 
 ## Highlights
 - **Classic Windows XP Minesweeper rules**: Beginner (`9×9`, 10 mines), Intermediate (`16×16`, 40 mines), Expert (`30×16`, 99 mines), Custom (`9×9` to `50×30`), XP first-click mine relocation, optional `?` marks, negative mine counter, and classic win/loss board states.
