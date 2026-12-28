@@ -1,0 +1,366 @@
+namespace bloodsweeper.tests
+
+// `pkg/ui` scenes reach host symbols the VM refuses, so every test here is tagged `native`:
+// run them with `blood test app`. The VM runs `state_tests.blood`.
+
+/// Drives the real `draw` and `update` through a scene with no window.
+struct Rig {
+    scene: ui.Scene<bloodsweeper.Msg>
+    state: bloodsweeper.AppState
+    shell: ui.FakeShell
+    clock: u64
+}
+
+fn Rig.new() -> Rig {
+    let state = bloodsweeper.AppState.new(engine.scores.BestTimes {}, 1)
+    let size = bloodsweeper.window_size(state.game.config())
+    let r = Rig { scene: ui.Scene.new(size.w, size.h), state: move state, shell: ui.FakeShell {}, clock: 1_000_000_000 }
+    r.scene.prefer(.Instant)
+    r.frame()
+    r
+}
+
+fn Rig.frame(mut r: Rig) {
+    let _ = r.scene.step_outline_with(r.state, mut r.shell, ui.OutlineText {}) { s, mut v => bloodsweeper.draw(s, mut v) }
+}
+
+/// Sends one host wire event, as the window would, then draws.
+fn Rig.event(mut r: Rig, kind: u32, mods: u32, a: i32, b: i32) {
+    r.clock += 1_000_000
+    let now = r.clock
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
+    let _ = ui.engine.dispatch_host_event_with(
+        ev,
+        mut r.scene,
+        mut r.state,
+        { s, mut v => bloodsweeper.draw(s, mut v) },
+        { mut s, move msg, move cmds =>
+            bloodsweeper.update(mut s, move msg, now, mut cmds)
+            cmds
+        },
+    )
+    let size = bloodsweeper.window_size(r.state.game.config())
+    bloodsweeper.resize_scene(mut r.scene, size)
+    r.frame()
+}
+
+fn Rig.key(mut r: Rig, key: ui.KeyIn) {
+    let now = r.clock
+    r.scene.input_with(
+        mut r.state,
+        ui.Input.Key { key },
+        { s, mut v => bloodsweeper.draw(s, mut v) },
+        { mut s, move msg, move cmds =>
+            bloodsweeper.update(mut s, move msg, now, mut cmds)
+            cmds
+        },
+    )
+    r.frame()
+}
+
+fn wire(v: f32) -> i32 { (v * 16.0).to_i32() }
+
+fn button_bits(b: ui.Button) -> u32 {
+    let raw: u32 = match b { .Left => 0, .Right => 1, .Middle => 2 }
+    raw << ui.engine.BUTTON_SHIFT
+}
+
+fn node(path: [str]) -> ui.Id {
+    let id = ui.Id.root()
+    for name in path { id = id.child(name) }
+    id
+}
+
+fn center(r: Rig, id: ui.Id) -> (f32, f32) {
+    let .Some(at) = r.scene.rect_of(id) else { return (-1.0, -1.0) }
+    (at.x + at.w * 0.5, at.y + at.h * 0.5)
+}
+
+fn board_id() -> ui.Id { node(["root", "content", "play", "board"]) }
+
+fn cell_point(r: Rig, x: u32, y: u32) -> (f32, f32) {
+    let .Some(at) = r.scene.rect_of(board_id()) else { return (-1.0, -1.0) }
+    let px = bloodsweeper.tile_px(r.state.game.config()).to_f32()
+    (at.x + (x.to_f32() + 0.5) * px, at.y + (y.to_f32() + 0.5) * px)
+}
+
+fn Rig.down(mut r: Rig, b: ui.Button, x: u32, y: u32) {
+    let (px, py) = cell_point(r, x, y)
+    r.event(ui.engine.EV_DOWN, button_bits(b), wire(px), wire(py))
+}
+
+fn Rig.up(mut r: Rig, b: ui.Button, x: u32, y: u32) {
+    let (px, py) = cell_point(r, x, y)
+    r.event(ui.engine.EV_UP, button_bits(b), wire(px), wire(py))
+}
+
+fn Rig.drag(mut r: Rig, x: u32, y: u32) {
+    let (px, py) = cell_point(r, x, y)
+    r.event(ui.engine.EV_MOVE, 0, wire(px), wire(py))
+}
+
+fn Rig.click(mut r: Rig, path: [str]) {
+    let (px, py) = center(r, node(path))
+    assert px >= 0.0
+    r.event(ui.engine.EV_DOWN, 0, wire(px), wire(py))
+    r.event(ui.engine.EV_UP, 0, wire(px), wire(py))
+}
+
+/// Flags every mine around `(x, y)`; returns how many it flagged.
+fn Rig.flag_around(mut r: Rig, mines: Vec<bool>, x: u32, y: u32) -> u32 {
+    let cfg = r.state.game.config()
+    let n: u32 = 0
+    for ny in 0..cfg.height {
+        for nx in 0..cfg.width {
+            let near = nx + 1 >= x && nx <= x + 1 && ny + 1 >= y && ny <= y + 1
+            if near && mines[(ny * cfg.width + nx).to_u64()] {
+                r.down(.Right, nx, ny)
+                r.up(.Right, nx, ny)
+                n += 1
+            }
+        }
+    }
+    n
+}
+
+/// A rig one flagging pass away from a chord at the returned cell.
+fn chord_ready() -> (Rig, bloodsweeper.Cell) {
+    let r = Rig.new()
+    let first = bloodsweeper.Cell { x: 4, y: 4 }
+    let spot: Option<bloodsweeper.Cell> = .None
+    let mines: Vec<bool> = []
+    for _ in 0..64 {
+        r.key(.Space)
+        mines = mine_map(r.state, first)
+        r.down(.Left, first.x, first.y)
+        r.up(.Left, first.x, first.y)
+        spot = chord_spot(r.state, mines)
+        if spot is .Some(_) { break }
+    }
+    let .Some(at) = spot else {
+        assert false
+        return (move r, first)
+    }
+    let _ = r.flag_around(mines, at.x, at.y)
+    (move r, at)
+}
+
+@tag("native")
+test "first frame draws the beginner board to its exact size" {
+    let r = Rig.new()
+    assert r.shell.presented > 0
+    assert r.shell.strokes > 81
+    let size = bloodsweeper.window_size(r.state.game.config())
+    assert r.scene.rect_of(node(["root", "content"])) == .Some(ui.Rect.new(0.0, 0.0, size.w, size.h))
+    let .Some(board) = r.scene.rect_of(board_id()) else { assert false; return }
+    assert board.w == size.w - 16.0
+    assert board.h == 288.0
+    let .Some(status) = r.scene.rect_of(node(["root", "content", "status"])) else { assert false; return }
+    assert status.bottom() == size.h - 8.0
+}
+
+@tag("native")
+test "a headless window accepts the largest board" {
+    let w = ui.Window.headless(.Dark)
+    let s = bloodsweeper.AppState.new(engine.scores.BestTimes {}, 1)
+    s.game.reconfigure(engine.Config.custom(50, 30, 300), 7)
+    let size = bloodsweeper.window_size(s.game.config())
+    let scene = ui.Scene.new<bloodsweeper.Msg>(size.w, size.h)
+    let _ = scene.step_outline_with(s, mut w, ui.OutlineText {}) { st, mut v => bloodsweeper.draw(st, mut v) }
+    assert size.w == 1216.0
+    assert scene.rect_of(board_id()) is .Some(b) && b.w == 1200.0 && b.h == 720.0
+}
+
+@tag("native")
+test "number keys switch presets" {
+    let r = Rig.new()
+    r.key(.Char('3'))
+    assert r.state.game.config().preset == .Expert
+    r.key(.Char('2'))
+    assert r.state.game.config().preset == .Intermediate
+    r.key(.Char('1'))
+    assert r.state.game.config().preset == .Beginner
+}
+
+@tag("native")
+test "every reset key starts a fresh game" {
+    let keys: [ui.KeyIn; 3] = [.Char('r'), .Space, .F(2)]
+    for k in keys {
+        let r = Rig.new()
+        r.down(.Left, 4, 4)
+        r.up(.Left, 4, 4)
+        assert revealed(r.state) > 0
+        let serial = r.state.serial
+        r.key(k)
+        assert r.state.game.status() == .Ready
+        assert revealed(r.state) == 0
+        assert r.state.serial == serial + 1
+    }
+}
+
+@tag("native")
+test "the emblem resets and the toolbar works by mouse" {
+    let r = Rig.new()
+    r.click(["root", "content", "bar", "presets", "int"])
+    assert r.state.game.config().preset == .Intermediate
+    r.click(["root", "content", "bar", "tools", "marks"])
+    assert r.state.marks && r.state.game.config().marks_enabled
+    let serial = r.state.serial
+    r.click(["root", "content", "header", "reset"])
+    assert r.state.serial == serial + 1
+    assert r.state.game.config().marks_enabled
+}
+
+@tag("native")
+test "panels open, block the board, and close" {
+    let r = Rig.new()
+    r.click(["root", "content", "bar", "presets", "custom"])
+    assert r.state.panel == .Custom
+    assert r.scene.rect_of(node(["root", "content", "play", "shade", "custom-panel"])) is .Some(_)
+    r.down(.Left, 0, 0)
+    r.up(.Left, 0, 0)
+    assert r.state.game.status() == .Ready
+    r.key(.Escape)
+    assert r.state.panel == .Closed
+    r.click(["root", "content", "bar", "tools", "best"])
+    assert r.state.panel == .Best
+    r.click(["root", "content", "play", "shade", "best-panel", "actions", "close"])
+    assert r.state.panel == .Closed
+}
+
+@tag("native")
+test "the custom panel steps, clamps and applies" {
+    let r = Rig.new()
+    r.click(["root", "content", "bar", "presets", "custom"])
+    r.click(["root", "content", "play", "shade", "custom-panel", "width", "more"])
+    assert r.state.draft_w == "10"
+    r.click(["root", "content", "play", "shade", "custom-panel", "height", "less"])
+    assert r.state.draft_h == "9"
+    let cmds = ui.Cmds.new<bloodsweeper.Msg>()
+    bloodsweeper.update(mut r.state, .Edit { dim: .Mines, text: "9x99" }, 5, mut cmds)
+    assert r.state.draft_m == "999"
+    r.frame()
+    r.click(["root", "content", "play", "shade", "custom-panel", "actions", "apply"])
+    let cfg = r.state.game.config()
+    assert cfg.width == 10 && cfg.height == 9 && cfg.mines == 89
+    assert cfg.preset == .Custom
+    assert r.state.panel == .Closed
+}
+
+@tag("native")
+test "right press flags at once and cycles through a mark" {
+    let r = Rig.new()
+    r.down(.Right, 2, 1)
+    assert r.state.game.cell_view(2, 1) == .Flagged
+    r.up(.Right, 2, 1)
+    assert r.state.game.cell_view(2, 1) == .Flagged
+    r.click(["root", "content", "bar", "tools", "marks"])
+    r.down(.Right, 2, 1)
+    r.up(.Right, 2, 1)
+    assert bloodsweeper.tile_at(r.state, 2, 1) == .Question
+}
+
+@tag("native")
+test "left press previews, drag-off cancels, release reveals and starts the clock" {
+    let r = Rig.new()
+    r.down(.Left, 3, 3)
+    assert bloodsweeper.mood(r.state) == .Tense
+    assert bloodsweeper.tile_at(r.state, 3, 3) == .Pressed
+    r.drag(5, 3)
+    assert bloodsweeper.tile_at(r.state, 3, 3) == .Raised
+    r.up(.Left, 5, 3)
+    assert r.state.game.status() == .Ready
+    assert bloodsweeper.mood(r.state) == .Idle
+    r.down(.Left, 3, 3)
+    r.up(.Left, 3, 3)
+    assert r.state.game.status() == .Playing
+    assert r.scene.next_deadline_ns() is .Some(_)
+}
+
+@tag("native")
+test "a satisfied number chords on a single left click" {
+    let (r, at) = chord_ready()
+    let before = revealed(r.state)
+    r.down(.Left, at.x, at.y)
+    assert bloodsweeper.mood(r.state) == .Tense
+    r.up(.Left, at.x, at.y)
+    assert revealed(r.state) > before
+}
+
+@tag("native")
+test "middle click chords with a neighbour preview" {
+    let (r, at) = chord_ready()
+    let before = revealed(r.state)
+    r.down(.Middle, at.x, at.y)
+    let pressed: u64 = 0
+    for y in 0u32..9 {
+        for x in 0u32..9 {
+            let want = r.state.game.is_chord_preview_neighbor(at.x, at.y, x, y)
+            assert (bloodsweeper.tile_at(r.state, x, y) == .Pressed) == want
+            if want { pressed += 1 }
+        }
+    }
+    assert pressed > 0
+    r.up(.Middle, at.x, at.y)
+    assert revealed(r.state) > before
+}
+
+@tag("native")
+test "left and right together chord in either order without moving flags" {
+    let orders: [(ui.Button, ui.Button); 2] = [(.Left, .Right), (.Right, .Left)]
+    for order in orders {
+        let (r, at) = chord_ready()
+        let before = revealed(r.state)
+        let flags = r.state.game.mines_remaining()
+        r.down(order.0, at.x, at.y)
+        r.down(order.1, at.x, at.y)
+        assert r.state.hold == .Chord
+        r.up(order.0, at.x, at.y)
+        r.up(order.1, at.x, at.y)
+        assert revealed(r.state) > before
+        assert r.state.game.status() is .Won || r.state.game.mines_remaining() == flags
+    }
+}
+
+@tag("native")
+test "winning records a best time and shows it; losing does not" {
+    let r = Rig.new()
+    let first = bloodsweeper.Cell { x: 4, y: 4 }
+    r.key(.Space)
+    let mines = mine_map(r.state, first)
+    r.down(.Left, first.x, first.y)
+    r.up(.Left, first.x, first.y)
+    for i in 0..mines.len() {
+        if mines[i] { continue }
+        r.down(.Left, (i % 9).to_u32(), (i / 9).to_u32())
+        r.up(.Left, (i % 9).to_u32(), (i / 9).to_u32())
+    }
+    assert r.state.game.status() == .Won
+    assert r.state.new_best && r.state.save_due
+    assert r.state.scores.beginner_ms == .Some(r.state.game.elapsed_ms(r.clock))
+    assert bloodsweeper.mood(r.state) == .Victory
+    assert r.scene.rect_of(node(["root", "content", "status", "badge"])) is .Some(_)
+    r.key(.F(2))
+    let again = mine_map(r.state, first)
+    r.down(.Left, first.x, first.y)
+    r.up(.Left, first.x, first.y)
+    for i in 0..again.len() {
+        if again[i] {
+            r.down(.Left, (i % 9).to_u32(), (i / 9).to_u32())
+            r.up(.Left, (i % 9).to_u32(), (i / 9).to_u32())
+            break
+        }
+    }
+    assert r.state.game.status() == .Lost
+    assert !r.state.new_best
+    assert bloodsweeper.mood(r.state) == .Dead
+}
+
+@tag("native")
+test "switching presets lays the board out for the new window" {
+    let r = Rig.new()
+    r.click(["root", "content", "bar", "presets", "exp"])
+    let size = bloodsweeper.window_size(r.state.game.config())
+    assert r.scene.rect_of(node(["root", "content"])) == .Some(ui.Rect.new(0.0, 0.0, size.w, size.h))
+    assert r.scene.rect_of(board_id()) is .Some(b) && b.x == 8.0 && b.w == 720.0
+}

@@ -1,0 +1,232 @@
+namespace bloodsweeper.tests
+
+fn revealed(s: bloodsweeper.AppState) -> u64 {
+    let cfg = s.game.config()
+    let n: u64 = 0
+    for i in 0..(cfg.width * cfg.height).to_u64() {
+        if s.game.cell_view_idx(i) is .Revealed(_) { n += 1 }
+    }
+    n
+}
+
+/// Finds the mines of the current, untouched game by losing a scratch copy opened at `first`.
+fn mine_map(s: bloodsweeper.AppState, first: bloodsweeper.Cell) -> Vec<bool> {
+    let cfg = s.game.config()
+    let seed = bloodsweeper.fresh_seed(s.now_ns, s.serial)
+    for y in 0..cfg.height {
+        for x in 0..cfg.width {
+            let g = engine.Game.new(cfg, seed)
+            let _ = g.reveal(first.x, first.y, 1)
+            let _ = g.reveal(x, y, 2)
+            if g.status() is .Lost {
+                return [g.cell_view_idx(i) is .Mine | .ExplodedMine for i in 0..(cfg.width * cfg.height).to_u64()]
+            }
+        }
+    }
+    []
+}
+
+/// A revealed number with a hidden safe neighbour, so a correct chord has something to open.
+fn chord_spot(s: bloodsweeper.AppState, mines: Vec<bool>) -> Option<bloodsweeper.Cell> {
+    let cfg = s.game.config()
+    for y in 0..cfg.height {
+        for x in 0..cfg.width {
+            if !(s.game.cell_view(x, y) is .Revealed(n) && n > 0) { continue }
+            for ny in 0..cfg.height {
+                for nx in 0..cfg.width {
+                    if s.game.is_chord_preview_neighbor(x, y, nx, ny) && !mines[(ny * cfg.width + nx).to_u64()] {
+                        return .Some(bloodsweeper.Cell { x, y })
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn fresh() -> bloodsweeper.AppState { bloodsweeper.AppState.new(engine.scores.BestTimes {}, 1) }
+
+/// Applies one message at time `at` and drops its effects.
+fn send(mut s: bloodsweeper.AppState, move msg: bloodsweeper.Msg, at: u64) {
+    let cmds = ui.Cmds.new<bloodsweeper.Msg>()
+    bloodsweeper.update(mut s, move msg, at, mut cmds)
+}
+
+fn tap(mut s: bloodsweeper.AppState, button: ui.Button, x: u32, y: u32, at: u64) {
+    let cell: Option<bloodsweeper.Cell> = .Some(bloodsweeper.Cell { x, y })
+    send(mut s, .Down { button, cell, at_ns: at }, at)
+    send(mut s, .Up { button, cell }, at)
+}
+
+/// A game opened at (4, 4) with one number satisfied, and that number's cell.
+fn satisfied() -> (bloodsweeper.AppState, bloodsweeper.Cell) {
+    let first = bloodsweeper.Cell { x: 4, y: 4 }
+    let s = fresh()
+    for round in 1u64..64 {
+        send(mut s, .NewGame, round)
+        let mines = mine_map(s, first)
+        tap(mut s, .Left, first.x, first.y, round)
+        let .Some(at) = chord_spot(s, mines) else { continue }
+        for i in 0..mines.len() {
+            let x = (i % 9).to_u32()
+            let y = (i / 9).to_u32()
+            let near = x + 1 >= at.x && x <= at.x + 1 && y + 1 >= at.y && y <= at.y + 1
+            if near && mines[i] { tap(mut s, .Right, x, y, round) }
+        }
+        return (move s, at)
+    }
+    assert false
+    (move s, first)
+}
+
+test "presets and resets start fresh games and keep marks" {
+    let s = fresh()
+    send(mut s, .ToggleMarks, 2)
+    send(mut s, .Start(.Expert), 3)
+    assert s.game.config().preset == .Expert && s.game.config().marks_enabled
+    tap(mut s, .Left, 5, 5, 4)
+    send(mut s, .NewGame, 5)
+    assert s.game.status() == .Ready
+    assert s.serial == 2
+    assert revealed(s) == 0
+}
+
+test "right press flags before release" {
+    let s = fresh()
+    send(mut s, .Down { button: .Right, cell: .Some(bloodsweeper.Cell { x: 1, y: 2 }), at_ns: 5 }, 5)
+    assert bloodsweeper.tile_at(s, 1, 2) == .Flag
+    assert bloodsweeper.mood(s) == .Idle
+}
+
+test "left reveal fires on release over the pressed cell only" {
+    let s = fresh()
+    let a: Option<bloodsweeper.Cell> = .Some(bloodsweeper.Cell { x: 3, y: 3 })
+    let b: Option<bloodsweeper.Cell> = .Some(bloodsweeper.Cell { x: 4, y: 3 })
+    send(mut s, .Down { button: .Left, cell: a, at_ns: 5 }, 5)
+    assert bloodsweeper.tile_at(s, 3, 3) == .Pressed
+    assert bloodsweeper.mood(s) == .Tense
+    send(mut s, .Move(b), 6)
+    assert bloodsweeper.tile_at(s, 3, 3) == .Raised
+    send(mut s, .Up { button: .Left, cell: b }, 7)
+    assert s.game.status() == .Ready
+    send(mut s, .Down { button: .Left, cell: a, at_ns: 8 }, 8)
+    send(mut s, .Up { button: .Left, cell: .None }, 9)
+    assert s.game.status() == .Ready
+    tap(mut s, .Left, 3, 3, 10)
+    assert s.game.status() is .Playing | .Won
+}
+
+test "every chord gesture opens a satisfied number" {
+    let (left, at) = satisfied()
+    let n = revealed(left)
+    tap(mut left, .Left, at.x, at.y, 100)
+    assert revealed(left) > n
+    let (middle, mid) = satisfied()
+    let m = revealed(middle)
+    tap(mut middle, .Middle, mid.x, mid.y, 100)
+    assert revealed(middle) > m
+    let (both, c) = satisfied()
+    let k = revealed(both)
+    let cell: Option<bloodsweeper.Cell> = .Some(c)
+    send(mut both, .Down { button: .Left, cell, at_ns: 100 }, 100)
+    send(mut both, .Cancel(120), 120)
+    send(mut both, .Down { button: .Right, cell, at_ns: 120 }, 120)
+    assert both.hold == .Chord
+    send(mut both, .Up { button: .Right, cell }, 130)
+    assert revealed(both) > k
+}
+
+test "a lost capture followed by a later press is not a chord" {
+    let s = fresh()
+    let cell: Option<bloodsweeper.Cell> = .Some(bloodsweeper.Cell { x: 1, y: 1 })
+    send(mut s, .Down { button: .Left, cell, at_ns: 10 }, 10)
+    send(mut s, .Cancel(20), 20)
+    send(mut s, .Down { button: .Right, cell, at_ns: 900 }, 900)
+    assert bloodsweeper.tile_at(s, 1, 1) == .Flag
+}
+
+test "the custom draft filters, clamps and steps" {
+    let s = fresh()
+    send(mut s, .Open(.Custom), 2)
+    send(mut s, .Edit { dim: .Width, text: "7x0" }, 3)
+    assert s.draft_w == "70"
+    send(mut s, .Step { dim: .Height, up: true }, 4)
+    assert s.draft_w == "50" && s.draft_h == "10"
+    send(mut s, .Edit { dim: .Mines, text: "" }, 5)
+    send(mut s, .ApplyCustom, 6)
+    let cfg = s.game.config()
+    assert cfg.width == 50 && cfg.height == 10 && cfg.mines == 10
+    assert s.panel == .Closed
+}
+
+test "a failed save keeps the scores and the game" {
+    let s = fresh()
+    let _ = s.scores.record(.Beginner, 4321)
+    s.save_due = true
+    provide { std.sys.Fs.Empty, std.sys.Stdio.Null } { bloodsweeper.flush_scores(mut s, "app/scores.json") }
+    assert !s.save_due
+    assert s.scores.beginner_ms == .Some(4321)
+}
+
+@tag("native")
+test "changed best times reach the file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodsweeper")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("nested/scores.json")?
+        let s = fresh()
+        let _ = s.scores.record(.Expert, 98765)
+        s.save_due = true
+        bloodsweeper.flush_scores(mut s, path)
+        let loaded = engine.scores.load_scores(path).expert_ms
+        assert loaded == .Some(98765)
+    }
+}
+
+test "ticks run only for the current game while it plays" {
+    let s = bloodsweeper.AppState.new(engine.scores.BestTimes {}, 1)
+    let cmds = ui.Cmds.new<bloodsweeper.Msg>()
+    bloodsweeper.update(mut s, .Tick(0), 2, mut cmds)
+    assert cmds.is_empty()
+    let _ = s.game.reveal(4, 4, 2)
+    if s.game.status() is .Playing {
+        bloodsweeper.update(mut s, .Tick(0), 3, mut cmds)
+        assert cmds.len() == 1
+        bloodsweeper.update(mut s, .Tick(9), 4, mut cmds)
+        assert cmds.len() == 1
+    }
+}
+
+test "restarts within one clock reading get different seeds" {
+    assert bloodsweeper.fresh_seed(5, 1) != bloodsweeper.fresh_seed(5, 2)
+}
+
+test "tile codes round-trip through a chunk stamp" {
+    let tiles: [bloodsweeper.assets.Tile; 10] = [
+        .Raised, .Pressed, .Flag, .Question, .QuestionPressed, .Number(0), .Number(8), .Mine, .Exploded, .WrongFlag,
+    ]
+    let packed = bloodsweeper.assets.chunk_header(10, 32)
+    for i in 0u32..10 { packed = bloodsweeper.assets.chunk_with(packed, i, tiles[i.to_u64()]) }
+    for i in 0u32..10 { assert bloodsweeper.assets.chunk_tile(packed, i) == tiles[i.to_u64()] }
+    assert bloodsweeper.assets.chunk_count(packed) == 10
+    assert bloodsweeper.assets.chunk_tile_px(packed) == 32
+}
+
+test "a chunk of the busiest tile fits one canvas" {
+    let busy: [bloodsweeper.assets.Tile; 4] = [.Flag, .WrongFlag, .Question, .Number(8)]
+    for t in busy {
+        let packed = bloodsweeper.assets.chunk_header(bloodsweeper.assets.CHUNK, 24)
+        for i in 0..bloodsweeper.assets.CHUNK { packed = bloodsweeper.assets.chunk_with(packed, i, t) }
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 240.0, 24.0), 0)
+        bloodsweeper.assets.draw_chunk(mut c, packed)
+        assert c.dropped() == 0
+        assert c.tri_len() == 0
+    }
+}
+
+test "led glyphs clamp to three characters" {
+    assert bloodsweeper.assets.led_glyphs(-7) == (10, 0, 7)
+    assert bloodsweeper.assets.led_glyphs(-250) == (10, 9, 9)
+    assert bloodsweeper.assets.led_glyphs(1200) == (9, 9, 9)
+    assert bloodsweeper.assets.led_glyphs(42) == (0, 4, 2)
+}

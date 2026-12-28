@@ -1,0 +1,58 @@
+namespace bloodsweeper.theme
+
+pub const CANVAS: u32 = 0x0A0A0A
+pub const PANEL: u32 = 0x141414
+pub const RAISED: u32 = 0x1C1C1C
+pub const BEVEL_LIGHT: u32 = 0x2A2A2A
+pub const BEVEL_DARK: u32 = 0x0E0E0E
+pub const SUNKEN: u32 = 0x0F0F0F
+pub const BORDER: u32 = 0x262626
+pub const CRIMSON: u32 = 0xDC1F3A
+pub const BURGUNDY: u32 = 0x5A2236
+pub const TEXT: u32 = 0xE6E6E6
+pub const MUTED: u32 = 0x8A8A8A
+pub const FAINT: u32 = 0x686868
+pub const LED_BEZEL: u32 = 0x070707
+pub const LED_OFF: u32 = 0x220A0E
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+/// Hue of an adjacent-mine count, `1..=8`.
+pub fn digit_hex(n: u8) -> u32 {
+    match n {
+        1 => 0x4DA3FF
+        2 => 0x3DD68C
+        3 => CRIMSON
+        4 => 0x8E7BFF
+        5 => 0xE86F51
+        6 => 0x2ED1C8
+        7 => TEXT
+        _ => MUTED
+    }
+}
+
+pub fn text_style(hex: u32, size_pt: f32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(rgb(hex)), font: ui.Font.sized(size_pt, face), pad: ui.Insets.zero() }
+}
+
+/// Compact pill button. `active` pills are crimson with a burgundy hover.
+pub fn pill_style(active: bool) -> ui.Style {
+    let bg = if active { CRIMSON } else { RAISED }
+    let ink = if active { TEXT } else { MUTED }
+    ui.Style {
+        color: .Some(rgb(ink))
+        hover_color: .Some(rgb(TEXT))
+        bg: .Some(rgb(bg))
+        hover_bg: .Some(rgb(BURGUNDY))
+        pressed_bg: .Some(rgb(BURGUNDY))
+        border: .Some(rgb(if active { CRIMSON } else { BORDER }))
+        border_w: 1.0
+        radius: 3.0
+        pad: ui.Insets.zero()
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+    }
+}
+
+pub fn surface_style(hex: u32) -> ui.Style {
+    ui.Style { bg: .Some(rgb(hex)), border: .Some(rgb(BORDER)), border_w: 1.0, pad: ui.Insets.zero() }
+}

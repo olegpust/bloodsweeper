@@ -1,0 +1,19 @@
+namespace engine.bench
+
+/// Benchmark entry for `blood bench`: repeatedly resets an Expert board and
+/// performs the first click (mine placement, adjacency recompute, and the
+/// initial flood fill). Per-iteration wall time and allocation counts are
+/// measured by `std.perf.Bencher`.
+pub fn bench_reset_first_click(mut b: std.perf.Bencher) -> u64 {
+    let g = engine.Game.new(engine.Config.expert(), 1u64)
+    let now = 1_000_000_000u64
+    let checksum: u64 = 0u64
+    let seed: u64 = 1u64
+    while b.step() {
+        g.reset(seed)
+        let _ = g.reveal(0, 0, now)
+        checksum = checksum.wrapping_add(seed)
+        seed = seed.wrapping_add(1u64)
+    }
+    checksum
+}

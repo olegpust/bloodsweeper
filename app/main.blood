@@ -1,25 +1,71 @@
 namespace bloodsweeper
 
-@derive(Copy, Eq)
-pub enum Msg {
-    Noop
-}
+const TITLE: str = "Bloodsweeper"
 
-@derive(Copy)
-pub struct AppState {
-    pub dummy: u32 = 0u32
-}
-
-fn draw(_s: AppState, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
-        v.text("title", "Bloodsweeper", ui.StyleId.none())
+/// Writes changed best times. A failed write keeps the in-memory scores and the game running.
+fn flush_scores(mut s: AppState, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if !s.save_due { return }
+    s.save_due = false
+    engine.scores.save_scores(path, s.scores) catch {
+        e => std.sys.Stdio.eprintln("bloodsweeper: best times not saved: $e")
     }
 }
 
-fn on(mut _s: AppState, move _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+/// Fits the open window to `size`. The minimum goes first so shrinking is not clamped by the old one.
+/// Hosts send no resize event for a programmatic resize, so the scene is told directly.
+fn fit_window(mut r: ui.app.Runner<ui.app.Main, Msg>, size: ui.Size) needs { ui.WindowHost } {
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(open) = r.take_slot(slot) else { return }
+    let _ = open.sh.set_min_size(size.w, size.h)
+    open.sh.set_logical_size(size.w.to_u32(), size.h.to_u32())
+    resize_scene(mut open.session.scene, size)
+    open.session.invalidate()
+    r.restore_slot(slot, move open)
+}
 
+/// Lays `scene` out for a window of `size`.
+pub fn resize_scene(mut scene: ui.Scene<Msg>, size: ui.Size) {
+    let nobody = false
+    scene.input_with(
+        mut nobody,
+        ui.Input.Resize { width: size.w, height: size.h },
+        { _s, mut _v => () },
+        { mut _s, move _msg, move cmds => cmds },
+    )
+}
+
+/// Runs the game window. Returns `0` on a clean exit and `2` when no window could be opened.
 pub fn main() -> u8 {
-    provide { ui.WindowHost } {
-        ui.app.run("Bloodsweeper", 360.0, 420.0, AppState {}, draw, on)
+    provide { std.sys.Host, ui.WindowHost } {
+        let path = engine.scores.default_scores_path()
+        let state = AppState.new(engine.scores.load_scores(path), std.perf.now_ns())
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let fitted = window_size(state.game.config())
+        let opened = false
+        while r.next(
+            mut state,
+            { s, mut sh =>
+                let at = window_size(s.game.config())
+                let kind = ui.app.WindowKind.Standard { initial_size: ui.app.Size.new(at.w, at.h) }
+                sh.window_with(ui.app.MAIN, TITLE, ui.app.WindowSpec { kind, motion: .Instant, capacity: 512 })
+            },
+            { _id, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds =>
+                update(mut s, move msg, std.perf.now_ns(), mut cmds)
+                flush_scores(mut s, path)
+            },
+        ) {
+            if !opened {
+                if !r.is_open(ui.app.MAIN) { return 2 }
+                opened = true
+            }
+            let want = window_size(state.game.config())
+            if want != fitted {
+                fitted = want
+                fit_window(mut r, want)
+            }
+        }
+        0
     }
 }

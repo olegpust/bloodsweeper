@@ -1,0 +1,323 @@
+namespace bloodsweeper
+
+@derive(Copy, Eq, Show)
+pub enum Panel {
+    Closed
+    Custom
+    Best
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dim {
+    Width
+    Height
+    Mines
+}
+
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    pub x: u32
+    pub y: u32
+}
+
+/// The mouse gesture in progress on the board.
+@derive(Copy, Eq, Show)
+pub enum Hold {
+    Idle
+    /// Left button: acts on `origin` only, so dragging off it cancels.
+    Left { origin: Cell }
+    /// Middle button, or left and right together: follows the hovered cell.
+    Chord
+    /// A button that already acted, or a press on a finished game.
+    Spent
+}
+
+/// A button whose pointer capture was just cancelled, with the event time.
+@derive(Copy, Eq)
+pub struct Dropped {
+    pub button: ui.Button
+    pub at_ns: u64
+}
+
+@derive(Eq)
+pub enum Msg {
+    NewGame
+    Start { preset: engine.Preset }
+    ToggleMarks
+    Open { panel: Panel }
+    ClosePanel
+    Edit { dim: Dim, text: str }
+    Step { dim: Dim, up: bool }
+    ApplyCustom
+    ResetScores
+    Tick { game: u64 }
+    Down { button: ui.Button, cell: Option<Cell>, at_ns: u64 }
+    Move { cell: Option<Cell> }
+    Up { button: ui.Button, cell: Option<Cell> }
+    Cancel { at_ns: u64 }
+}
+
+pub struct AppState {
+    pub game: engine.Game
+    pub scores: engine.scores.BestTimes
+    pub marks: bool = false
+    pub panel: Panel = Panel.Closed
+    pub draft_w: str = ""
+    pub draft_h: str = ""
+    pub draft_m: str = ""
+    pub hold: Hold = Hold.Idle
+    pub held: ui.Button = ui.Button.Left
+    pub hover: Option<Cell> = .None
+    pub dropped: Option<Dropped> = .None
+    /// Clock sample the current frame renders with.
+    pub now_ns: u64 = 0
+    /// Counts games; it salts seeds and retires ticks scheduled by earlier games.
+    pub serial: u64 = 0
+    pub new_best: bool = false
+    /// Set when `scores` changed; the shell that owns the file system clears it.
+    pub save_due: bool = false
+}
+
+/// SplitMix64 over the clock and the game counter: restarts within one clock step still differ.
+pub fn fresh_seed(now_ns: u64, serial: u64) -> u64 {
+    let z = now_ns.wrapping_add(serial.wrapping_mul(0x9E3779B97F4A7C15))
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)
+    z ^ (z >> 31)
+}
+
+pub fn AppState.new(scores: engine.scores.BestTimes, now_ns: u64) -> AppState {
+    AppState { game: engine.Game.new(engine.Config.beginner(), fresh_seed(now_ns, 0)), scores, now_ns }
+}
+
+fn is_live(s: AppState) -> bool { s.game.status() is .Ready | .Playing }
+
+/// Resets everything tied to one game and returns the seed for the next.
+fn next_seed(mut s: AppState) -> u64 {
+    s.serial += 1
+    s.hold = .Idle
+    s.new_best = false
+    fresh_seed(s.now_ns, s.serial)
+}
+
+fn start(mut s: AppState, cfg: engine.Config) {
+    let seed = next_seed(mut s)
+    let wanted = engine.Config { marks_enabled: s.marks, ..cfg }
+    s.game.reconfigure(wanted, seed)
+    s.panel = .Closed
+}
+
+fn preset_config(preset: engine.Preset) -> engine.Config {
+    match preset {
+        .Intermediate => engine.Config.intermediate()
+        .Expert => engine.Config.expert()
+        _ => engine.Config.beginner()
+    }
+}
+
+/// Keeps at most four digits of typed text.
+fn digits_only(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        if ch >= '0' && ch <= '9' && out.len() < 4 { out.push(std.text.from_scalar(ch)) }
+    }
+    out
+}
+
+fn parse_or(text: str, fallback: u32) -> u32 {
+    let n = std.num.parse_u64(text) catch {
+        std.Malformed | std.Overflow => return fallback
+    }
+    std.num.min(n, 9999).to_u32()
+}
+
+/// The custom board the draft describes, clamped to legal sizes; blank fields keep the current value.
+pub fn draft_config(s: AppState) -> engine.Config {
+    let cur = s.game.config()
+    engine.Config.custom(parse_or(s.draft_w, cur.width), parse_or(s.draft_h, cur.height), parse_or(s.draft_m, cur.mines))
+}
+
+fn write_draft(mut s: AppState, cfg: engine.Config) {
+    s.draft_w = "${cfg.width}"
+    s.draft_h = "${cfg.height}"
+    s.draft_m = "${cfg.mines}"
+}
+
+fn edit_draft(mut s: AppState, dim: Dim, text: str) {
+    let clean = digits_only(text)
+    match dim {
+        .Width => { s.draft_w = move clean }
+        .Height => { s.draft_h = move clean }
+        .Mines => { s.draft_m = move clean }
+    }
+}
+
+fn nudge(v: u32, up: bool) -> u32 { if up { v + 1 } else { v - 1 } }
+
+fn step_draft(mut s: AppState, dim: Dim, up: bool) {
+    let c = draft_config(s)
+    let next = match dim {
+        .Width => engine.Config.custom(nudge(c.width, up), c.height, c.mines)
+        .Height => engine.Config.custom(c.width, nudge(c.height, up), c.mines)
+        .Mines => engine.Config.custom(c.width, c.height, nudge(c.mines, up))
+    }
+    write_draft(mut s, next)
+}
+
+/// Schedules the next timer repaint for the moment the displayed second changes.
+fn schedule_tick(s: AppState, mut cmds: ui.Cmds<Msg>) {
+    let wait_ms = 1000 - s.game.elapsed_ms(s.now_ns) % 1000
+    cmds.after(std.time.Duration { ns: (wait_ms * 1_000_000).to_i64() }, Msg.Tick(s.serial))
+}
+
+/// Follows up a move: starts the clock on the first reveal and records a win.
+fn settle(mut s: AppState, before: engine.GameStatus, mut cmds: ui.Cmds<Msg>) {
+    let after = s.game.status()
+    if after == before { return }
+    if after is .Playing { schedule_tick(s, mut cmds) }
+    if after is .Won {
+        s.new_best = s.scores.record(s.game.config().preset, s.game.elapsed_ms(s.now_ns))
+        if s.new_best { s.save_due = true }
+    }
+}
+
+fn press(mut s: AppState, button: ui.Button, cell: Option<Cell>, at_ns: u64) {
+    let paired = s.dropped is .Some(d) && d.at_ns == at_ns && d.button != button
+        && !(d.button is .Middle) && !(button is .Middle)
+    s.dropped = .None
+    s.held = button
+    s.hover = cell
+    s.hold = .Spent
+    if !is_live(s) { return }
+    if paired || button is .Middle {
+        s.hold = .Chord
+        return
+    }
+    let .Some(at) = cell else { return }
+    if button is .Left {
+        s.hold = .Left(at)
+    } else {
+        let _ = s.game.toggle_flag(at.x, at.y)
+    }
+}
+
+fn release(mut s: AppState, button: ui.Button, cell: Option<Cell>, mut cmds: ui.Cmds<Msg>) {
+    let hold = s.hold
+    s.hold = .Idle
+    s.hover = cell
+    s.dropped = .None
+    if button != s.held { return }
+    let .Some(at) = cell else { return }
+    let before = s.game.status()
+    match hold {
+        .Left(origin) if origin == at => {
+            let _ = if s.game.can_chord(at.x, at.y) {
+                s.game.chord(at.x, at.y, s.now_ns)
+            } else {
+                s.game.reveal(at.x, at.y, s.now_ns)
+            }
+        }
+        .Chord => { let _ = s.game.chord(at.x, at.y, s.now_ns) }
+        _ => {}
+    }
+    settle(mut s, before, mut cmds)
+}
+
+/// Applies one message at clock reading `now_ns`.
+pub fn update(mut s: AppState, move msg: Msg, now_ns: u64, mut cmds: ui.Cmds<Msg>) {
+    s.now_ns = now_ns
+    match move msg {
+        .NewGame => {
+            let seed = next_seed(mut s)
+            s.game.reset(seed)
+            s.panel = .Closed
+            cmds.focus(ui.NO_KEY)
+        }
+        .Start(preset) => {
+            start(mut s, preset_config(preset))
+            cmds.focus(ui.NO_KEY)
+        }
+        .ToggleMarks => {
+            s.marks = !s.marks
+            s.game.set_marks_enabled(s.marks)
+            cmds.focus(ui.NO_KEY)
+        }
+        .Open(panel) => {
+            s.hold = .Idle
+            s.panel = if s.panel == panel { Panel.Closed } else { panel }
+            write_draft(mut s, s.game.config())
+            cmds.focus(ui.NO_KEY)
+        }
+        .ClosePanel => {
+            s.panel = .Closed
+            cmds.focus(ui.NO_KEY)
+        }
+        .Edit { dim, text } => edit_draft(mut s, dim, text)
+        .Step { dim, up } => step_draft(mut s, dim, up)
+        .ApplyCustom => {
+            let cfg = draft_config(s)
+            start(mut s, cfg)
+            cmds.focus(ui.NO_KEY)
+        }
+        .ResetScores => {
+            s.scores.reset()
+            s.new_best = false
+            s.save_due = true
+        }
+        .Tick(game) => {
+            if game == s.serial && s.game.status() is .Playing { schedule_tick(s, mut cmds) }
+        }
+        .Down { button, cell, at_ns } => press(mut s, button, cell, at_ns)
+        .Move(cell) => { s.hover = cell }
+        .Up { button, cell } => release(mut s, button, cell, mut cmds)
+        .Cancel(at_ns) => {
+            s.dropped = if s.hold is .Idle { .None } else { .Some(Dropped { button: s.held, at_ns }) }
+            s.hold = .Idle
+        }
+    }
+}
+
+/// True while a live press should make the emblem hold its breath.
+pub fn is_tense(s: AppState) -> bool { is_live(s) && s.hold is .Left(_) | .Chord }
+
+pub fn mood(s: AppState) -> bloodsweeper.assets.Mood {
+    match s.game.status() {
+        .Won => .Victory
+        .Lost => .Dead
+        _ => if is_tense(s) { .Tense } else { .Idle }
+    }
+}
+
+/// The cell whose neighbours the current gesture depresses.
+fn chord_center(s: AppState) -> Option<Cell> {
+    let .Some(at) = s.hover else { return .None }
+    match s.hold {
+        .Chord => .Some(at)
+        .Left(origin) if origin == at && s.game.can_chord(at.x, at.y) => .Some(at)
+        _ => .None
+    }
+}
+
+fn pressed_cell(s: AppState) -> Option<Cell> {
+    if s.hold is .Left(origin) && s.hover == .Some(origin) { return .Some(origin) }
+    .None
+}
+
+/// What the board shows at `(x, y)`, press preview included.
+pub fn tile_at(s: AppState, x: u32, y: u32) -> bloodsweeper.assets.Tile {
+    let view = s.game.cell_view(x, y)
+    if view is .Hidden | .Question && is_tense(s) {
+        let down = (pressed_cell(s) is .Some(p) && p.x == x && p.y == y)
+            || (chord_center(s) is .Some(c) && s.game.is_chord_preview_neighbor(c.x, c.y, x, y))
+        if down { return if view is .Question { .QuestionPressed } else { .Pressed } }
+    }
+    match view {
+        .Hidden => .Raised
+        .Flagged => .Flag
+        .Question => .Question
+        .Revealed(adjacent) => .Number(adjacent)
+        .Mine => .Mine
+        .ExplodedMine => .Exploded
+        .WrongFlag => .WrongFlag
+    }
+}

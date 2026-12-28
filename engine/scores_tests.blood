@@ -1,0 +1,323 @@
+namespace engine.scores.tests
+
+test "fresh best times are empty for every preset" {
+    let s = engine.scores.BestTimes {}
+    assert s.beginner_ms == .None
+    assert s.intermediate_ms == .None
+    assert s.expert_ms == .None
+    assert s.get(.Beginner) == .None
+    assert s.get(.Intermediate) == .None
+    assert s.get(.Expert) == .None
+    assert s.get(.Custom) == .None
+    assert s == engine.scores.BestTimes {}
+}
+
+test "record stores a new personal best and rejects equal or slower times" {
+    let s = engine.scores.BestTimes {}
+    assert s.record(.Beginner, 12_000u64)
+    assert s.get(.Beginner) == .Some(12_000u64)
+    assert s.beginner_ms == .Some(12_000u64)
+    assert s.intermediate_ms == .None && s.expert_ms == .None
+
+    assert !s.record(.Beginner, 12_000u64)
+    assert s.get(.Beginner) == .Some(12_000u64)
+    assert !s.record(.Beginner, 12_001u64)
+    assert s.get(.Beginner) == .Some(12_000u64)
+    assert !s.record(.Beginner, 18_446_744_073_709_551_615u64)
+    assert s.get(.Beginner) == .Some(12_000u64)
+
+    assert s.record(.Beginner, 11_999u64)
+    assert s.get(.Beginner) == .Some(11_999u64)
+    assert s.record(.Beginner, 1u64)
+    assert s.get(.Beginner) == .Some(1u64)
+}
+
+test "presets keep independent best times and Custom is ignored" {
+    let s = engine.scores.BestTimes {}
+    assert s.record(.Intermediate, 40_000u64)
+    assert s.get(.Intermediate) == .Some(40_000u64)
+    assert s.get(.Beginner) == .None && s.get(.Expert) == .None
+
+    assert s.record(.Expert, 99_000u64)
+    assert s.get(.Expert) == .Some(99_000u64)
+    assert s.get(.Beginner) == .None && s.get(.Intermediate) == .Some(40_000u64)
+
+    assert s.record(.Beginner, 5_000u64)
+    assert s.get(.Beginner) == .Some(5_000u64)
+    assert s.get(.Intermediate) == .Some(40_000u64)
+    assert s.get(.Expert) == .Some(99_000u64)
+
+    // Custom times are never recorded and never alias a standard preset.
+    assert !s.record(.Custom, 1u64)
+    assert !s.record(.Custom, 0u64)
+    assert s.get(.Custom) == .None
+    assert s.get(.Beginner) == .Some(5_000u64)
+    assert s.get(.Intermediate) == .Some(40_000u64)
+    assert s.get(.Expert) == .Some(99_000u64)
+
+    // Improving one preset leaves the others untouched.
+    assert s.record(.Intermediate, 39_999u64)
+    assert s.get(.Beginner) == .Some(5_000u64)
+    assert s.get(.Intermediate) == .Some(39_999u64)
+    assert s.get(.Expert) == .Some(99_000u64)
+    assert !s.record(.Expert, 99_000u64)
+    assert !s.record(.Beginner, 5_000u64)
+}
+
+test "a zero millisecond time can be a personal best" {
+    let s = engine.scores.BestTimes {}
+    assert s.record(.Expert, 0u64)
+    assert s.get(.Expert) == .Some(0u64)
+    assert s.expert_ms == .Some(0u64)
+    assert !s.record(.Expert, 0u64)
+    assert !s.record(.Expert, 1u64)
+    assert s.get(.Expert) == .Some(0u64)
+    assert s.record(.Beginner, 0u64)
+    assert s.get(.Beginner) == .Some(0u64)
+    assert s.get(.Expert) == .Some(0u64)
+}
+
+test "reset clears every recorded best time" {
+    let s = engine.scores.BestTimes {}
+    assert s.record(.Beginner, 10u64)
+    assert s.record(.Intermediate, 20u64)
+    assert s.record(.Expert, 30u64)
+    assert s.get(.Beginner) == .Some(10u64)
+    assert s.get(.Intermediate) == .Some(20u64)
+    assert s.get(.Expert) == .Some(30u64)
+
+    s.reset()
+    assert s.beginner_ms == .None
+    assert s.intermediate_ms == .None
+    assert s.expert_ms == .None
+    assert s.get(.Beginner) == .None
+    assert s.get(.Intermediate) == .None
+    assert s.get(.Expert) == .None
+    assert s == engine.scores.BestTimes {}
+
+    // Resetting an already empty value is harmless and recording works again.
+    s.reset()
+    assert s == engine.scores.BestTimes {}
+    assert s.record(.Intermediate, 7u64)
+    assert s.get(.Intermediate) == .Some(7u64)
+    assert s.get(.Beginner) == .None && s.get(.Expert) == .None
+}
+
+test "format_time_ms pads the millisecond fraction to three digits" {
+    assert engine.scores.format_time_ms(0u64) == "0.000s"
+    assert engine.scores.format_time_ms(1u64) == "0.001s"
+    assert engine.scores.format_time_ms(9u64) == "0.009s"
+    assert engine.scores.format_time_ms(10u64) == "0.010s"
+    assert engine.scores.format_time_ms(99u64) == "0.099s"
+    assert engine.scores.format_time_ms(100u64) == "0.100s"
+    assert engine.scores.format_time_ms(500u64) == "0.500s"
+    assert engine.scores.format_time_ms(999u64) == "0.999s"
+    assert engine.scores.format_time_ms(1000u64) == "1.000s"
+    assert engine.scores.format_time_ms(1001u64) == "1.001s"
+    assert engine.scores.format_time_ms(1234u64) == "1.234s"
+    assert engine.scores.format_time_ms(59999u64) == "59.999s"
+    assert engine.scores.format_time_ms(60000u64) == "60.000s"
+    assert engine.scores.format_time_ms(61005u64) == "61.005s"
+    assert engine.scores.format_time_ms(3_600_000u64) == "3600.000s"
+    assert engine.scores.format_time_ms(3_600_001u64) == "3600.001s"
+    assert engine.scores.format_time_ms(18_446_744_073_709_551_615u64) == "18446744073709551.615s"
+}
+
+test "default scores path prefers LOCALAPPDATA" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("LOCALAPPDATA", "C:\\Users\\sweeper\\AppData\\Local")
+        std.sys.Env.Test.set("HOME", "/home/sweeper")
+        let expected = std.path.join(std.path.join("C:\\Users\\sweeper\\AppData\\Local", "bloodsweeper"), "scores.json")
+        assert engine.scores.default_scores_path() == expected
+    }
+}
+
+test "default scores path falls back to HOME and then a relative file" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/sweeper")
+        let expected = std.path.join(std.path.join("/home/sweeper", ".bloodsweeper"), "scores.json")
+        assert engine.scores.default_scores_path() == expected
+
+        // An empty LOCALAPPDATA does not count as set.
+        std.sys.Env.Test.set("LOCALAPPDATA", "")
+        assert engine.scores.default_scores_path() == expected
+
+        // An empty HOME does not count as set either.
+        std.sys.Env.Test.set("HOME", "")
+        assert engine.scores.default_scores_path() == "scores.json"
+
+        std.sys.Env.Test.unset("HOME")
+        std.sys.Env.Test.unset("LOCALAPPDATA")
+        assert engine.scores.default_scores_path() == "scores.json"
+
+        // Both unset but a non-empty LOCALAPPDATA wins over an empty HOME.
+        std.sys.Env.Test.set("HOME", "")
+        std.sys.Env.Test.set("LOCALAPPDATA", "C:\\Local")
+        let local_expected = std.path.join(std.path.join("C:\\Local", "bloodsweeper"), "scores.json")
+        assert engine.scores.default_scores_path() == local_expected
+    }
+}
+
+test "default scores path with only LOCALAPPDATA or only HOME" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/solo")
+        std.sys.Env.Test.unset("LOCALAPPDATA")
+        let home_expected = std.path.join(std.path.join("/home/solo", ".bloodsweeper"), "scores.json")
+        assert engine.scores.default_scores_path() == home_expected
+    }
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("LOCALAPPDATA", "C:\\Local")
+        let local_expected = std.path.join(std.path.join("C:\\Local", "bloodsweeper"), "scores.json")
+        assert engine.scores.default_scores_path() == local_expected
+    }
+}
+
+test "loading a missing scores file yields empty best times" {
+    provide { std.sys.MemFs } {
+        let missing = engine.scores.load_scores("does/not/exist/scores.json")
+        assert missing == engine.scores.BestTimes {}
+        assert missing.get(.Beginner) == .None
+        assert missing.get(.Intermediate) == .None
+        assert missing.get(.Expert) == .None
+        let root_missing = engine.scores.load_scores("scores.json")
+        assert root_missing == engine.scores.BestTimes {}
+    }
+}
+
+test "saving and loading round-trips all fields in nested directories" {
+    provide { std.sys.MemFs } {
+        let path = "nested/data/scores.json"
+        let scores = engine.scores.BestTimes {
+            beginner_ms: .Some(4_321u64),
+            intermediate_ms: .None,
+            expert_ms: .Some(98_765u64),
+        }
+        engine.scores.save_scores(path, scores)?
+        assert engine.scores.load_scores(path) == scores
+        let text = std.sys.Fs.read_text(path)?
+        assert text == std.json.encode<engine.scores.BestTimes>(scores)
+        assert text.len() > 0
+
+        // The full set round-trips too.
+        let full = engine.scores.BestTimes {
+            beginner_ms: .Some(0u64),
+            intermediate_ms: .Some(60_000u64),
+            expert_ms: .Some(18_446_744_073_709_551_615u64),
+        }
+        engine.scores.save_scores(path, full)?
+        assert engine.scores.load_scores(path) == full
+
+        // Saving again overwrites the previous contents.
+        let replaced = engine.scores.BestTimes { intermediate_ms: .Some(5u64) }
+        engine.scores.save_scores(path, replaced)?
+        assert engine.scores.load_scores(path) == replaced
+        assert engine.scores.load_scores(path).get(.Beginner) == .None
+        assert engine.scores.load_scores(path).get(.Intermediate) == .Some(5u64)
+        assert engine.scores.load_scores(path).get(.Expert) == .None
+
+        // Empty scores are persisted as a valid file and load back empty.
+        engine.scores.save_scores(path, engine.scores.BestTimes {})?
+        assert engine.scores.load_scores(path) == engine.scores.BestTimes {}
+    }
+}
+
+test "saving to a root-level path needs no directory creation" {
+    provide { std.sys.MemFs } {
+        let scores = engine.scores.BestTimes { expert_ms: .Some(1_234u64) }
+        engine.scores.save_scores("scores.json", scores)?
+        assert engine.scores.load_scores("scores.json") == scores
+        engine.scores.save_scores("/scores.json", scores)?
+        assert engine.scores.load_scores("/scores.json") == scores
+    }
+}
+
+test "corrupt or non-JSON scores files load as empty best times" {
+    provide { std.sys.MemFs } {
+        // Not JSON at all.
+        std.sys.write_text("bad.json", "not json at all")?
+        assert engine.scores.load_scores("bad.json") == engine.scores.BestTimes {}
+
+        // Empty and whitespace-only files.
+        std.sys.write_text("empty.json", "")?
+        assert engine.scores.load_scores("empty.json") == engine.scores.BestTimes {}
+        std.sys.write_text("spaces.json", "   \n\t  ")?
+        assert engine.scores.load_scores("spaces.json") == engine.scores.BestTimes {}
+
+        // Truncated / unbalanced JSON.
+        std.sys.write_text("truncated.json", "{\"beginner_ms\":12")?
+        assert engine.scores.load_scores("truncated.json") == engine.scores.BestTimes {}
+        std.sys.write_text("garbage.json", "@@@{###}")?
+        assert engine.scores.load_scores("garbage.json") == engine.scores.BestTimes {}
+
+        // Wrong root type.
+        std.sys.write_text("array.json", "[1,2,3]")?
+        assert engine.scores.load_scores("array.json") == engine.scores.BestTimes {}
+        std.sys.write_text("number.json", "42")?
+        assert engine.scores.load_scores("number.json") == engine.scores.BestTimes {}
+        std.sys.write_text("null.json", "null")?
+        assert engine.scores.load_scores("null.json") == engine.scores.BestTimes {}
+    }
+}
+
+test "wrong field types or negative values load as empty best times" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("string_ms.json", "{\"beginner_ms\":\"fast\"}")?
+        assert engine.scores.load_scores("string_ms.json") == engine.scores.BestTimes {}
+
+        std.sys.write_text("negative.json", "{\"beginner_ms\":-1}")?
+        assert engine.scores.load_scores("negative.json") == engine.scores.BestTimes {}
+
+        std.sys.write_text("float.json", "{\"expert_ms\":12.5}")?
+        assert engine.scores.load_scores("float.json") == engine.scores.BestTimes {}
+
+        std.sys.write_text("bool.json", "{\"intermediate_ms\":true}")?
+        assert engine.scores.load_scores("bool.json") == engine.scores.BestTimes {}
+
+        std.sys.write_text("object.json", "{\"expert_ms\":{\"ms\":5}}")?
+        assert engine.scores.load_scores("object.json") == engine.scores.BestTimes {}
+
+        // A field with a bad type poisons the whole document.
+        std.sys.write_text("mixed.json", "{\"beginner_ms\":100,\"expert_ms\":\"slow\"}")?
+        assert engine.scores.load_scores("mixed.json") == engine.scores.BestTimes {}
+    }
+}
+
+test "partial and null JSON fields fall back to individual defaults" {
+    provide { std.sys.MemFs } {
+        // Missing fields take their declared defaults.
+        std.sys.write_text("partial.json", "{\"intermediate_ms\":4200}")?
+        let partial = engine.scores.load_scores("partial.json")
+        assert partial.beginner_ms == .None
+        assert partial.intermediate_ms == .Some(4_200u64)
+        assert partial.expert_ms == .None
+
+        // Explicit nulls mean no recorded time.
+        std.sys.write_text("nulls.json", "{\"beginner_ms\":null,\"intermediate_ms\":null,\"expert_ms\":null}")?
+        assert engine.scores.load_scores("nulls.json") == engine.scores.BestTimes {}
+
+        // Empty object uses every default.
+        std.sys.write_text("empty_object.json", "{}")?
+        assert engine.scores.load_scores("empty_object.json") == engine.scores.BestTimes {}
+
+        // A mix of null and values keeps the values.
+        std.sys.write_text("mixed.json", "{\"beginner_ms\":null,\"intermediate_ms\":17,\"expert_ms\":9000}")?
+        let mixed = engine.scores.load_scores("mixed.json")
+        assert mixed.beginner_ms == .None
+        assert mixed.intermediate_ms == .Some(17u64)
+        assert mixed.expert_ms == .Some(9_000u64)
+    }
+}
+
+test "a failed save reports IoError and leaves no scores behind" {
+    provide { std.sys.MemFs } {
+        // A regular file blocks directory creation for the nested target.
+        std.sys.write_text("blocker", "x")?
+        let scores = engine.scores.BestTimes { beginner_ms: .Some(1u64) }
+        let saw_io_error = false
+        engine.scores.save_scores("blocker/scores.json", scores) catch {
+            std.sys.IoError { .. } => { saw_io_error = true }
+        }
+        assert saw_io_error
+        assert engine.scores.load_scores("blocker/scores.json") == engine.scores.BestTimes {}
+    }
+}

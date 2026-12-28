@@ -1,5 +1,6 @@
 namespace engine
 
+/// Game difficulty preset.
 @derive(Copy, Eq, Show)
 pub enum Preset {
     Beginner
@@ -8,6 +9,8 @@ pub enum Preset {
     Custom
 }
 
+/// Board and rule configuration. `width` is `9..=50`, `height` is `9..=30`,
+/// and `mines` is `1..=(width * height - 1)`.
 @derive(Copy, Eq, Show)
 pub struct Config {
     pub width: u32
@@ -29,6 +32,7 @@ pub fn Config.expert() -> Config {
     Config { width: 30u32, height: 16u32, mines: 99u32, preset: .Expert, marks_enabled: false }
 }
 
+/// Custom configuration clamped to the supported board and mine limits.
 pub fn Config.custom(width: u32, height: u32, mines: u32) -> Config {
     let w = std.num.clamp(width, 9u32, 50u32)
     let h = std.num.clamp(height, 9u32, 30u32)
@@ -56,39 +60,516 @@ pub enum CellView {
     WrongFlag
 }
 
+// Cell state byte values stored in `Game.state`.
+priv const STATE_HIDDEN: u8 = 0
+priv const STATE_FLAGGED: u8 = 1
+priv const STATE_QUESTION: u8 = 2
+priv const STATE_REVEALED: u8 = 3
+
+/// A Minesweeper game with flat cache-friendly board buffers.
+///
+/// `mines`, `adj`, and `state` are row-major byte arrays of `width * height`
+/// entries. `queue` is a pre-allocated scratch buffer reused for the partial
+/// Fisher-Yates mine shuffle and for iterative zero-cell flood fill, so
+/// `reset` and `reveal` never allocate on the heap after construction.
 pub struct Game {
     priv cfg: Config
     priv status_val: GameStatus
+    priv mines: Vec<u8>
+    priv adj: Vec<u8>
+    priv state: Vec<u8>
+    priv queue: Vec<u32>
+    priv flags_placed: u32
+    priv revealed_count: u32
+    priv start_ns: u64
+    priv final_elapsed_ms: u64
+    priv exploded_idx: u32
 }
 
-pub fn Game.new(cfg: Config, _seed: u64) -> Game {
-    Game { cfg: cfg, status_val: .Ready }
+/// Clamps a configuration into the supported board and mine limits.
+priv fn sanitize(cfg: Config) -> Config {
+    let w = std.num.clamp(cfg.width, 9u32, 50u32)
+    let h = std.num.clamp(cfg.height, 9u32, 30u32)
+    let m = std.num.clamp(cfg.mines, 1u32, (w * h) - 1u32)
+    Config { width: w, height: h, mines: m, preset: cfg.preset, marks_enabled: cfg.marks_enabled }
 }
 
-pub fn Game.reset(mut g: Game, _seed: u64) {
+/// SplitMix64 step: deterministic, fast, and wrapping by construction.
+@overflow(wrap)
+priv fn splitmix64(state: u64) -> u64 {
+    let z0 = state + 0x9E3779B97F4A7C15u64
+    let z1 = (z0 ^ (z0 >> 30)) * 0xBF58476D1CE4E5B9u64
+    let z2 = (z1 ^ (z1 >> 27)) * 0x94D049BB133111EBu64
+    z2 ^ (z2 >> 31)
+}
+
+/// Elapsed milliseconds between `start_ns` and `now_ns`, never negative.
+priv fn elapsed_between(start_ns: u64, now_ns: u64) -> u64 {
+    if now_ns >= start_ns { (now_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+}
+
+/// Lower bound of the 3-cell neighborhood around `v`.
+priv fn axis_lo(v: u32) -> u32 {
+    if v > 0 { v - 1 } else { 0 }
+}
+
+/// Upper bound of the 3-cell neighborhood around `v` within `0..limit`.
+priv fn axis_hi(v: u32, limit: u32) -> u32 {
+    if v + 1 < limit { v + 1 } else { limit - 1 }
+}
+
+pub fn Game.new(cfg: Config, seed: u64) -> Game {
+    let clean = sanitize(cfg)
+    let n = (clean.width * clean.height).to_u64()
+    let mines = Vec.with_capacity<u8>(n)
+    let adj = Vec.with_capacity<u8>(n)
+    let state = Vec.with_capacity<u8>(n)
+    let queue = Vec.with_capacity<u32>(n)
+    let g = Game {
+        cfg: clean,
+        status_val: .Ready,
+        mines: mines,
+        adj: adj,
+        state: state,
+        queue: queue,
+        flags_placed: 0u32,
+        revealed_count: 0u32,
+        start_ns: 0u64,
+        final_elapsed_ms: 0u64,
+        exploded_idx: 0u32,
+    }
+    g.reset(seed)
+    g
+}
+
+/// Restarts the game with a fresh deterministic mine layout. Reuses the
+/// existing board buffers, so it performs no heap allocation.
+pub fn Game.reset(mut g: Game, seed: u64) {
+    let n = (g.cfg.width * g.cfg.height).to_u64()
     g.status_val = .Ready
+    g.flags_placed = 0
+    g.revealed_count = 0
+    g.start_ns = 0
+    g.final_elapsed_ms = 0
+    g.exploded_idx = 0
+    g.mines.clear()
+    g.adj.clear()
+    g.state.clear()
+    for _ in 0..n {
+        g.mines.push(0)
+        g.adj.push(0)
+        g.state.push(0)
+    }
+    g.place_mines(seed)
 }
 
-pub fn Game.reconfigure(mut g: Game, cfg: Config, _seed: u64) {
-    g.cfg = cfg
-    g.status_val = .Ready
+/// Restarts the game under a new configuration. Keeps marks enabled only if
+/// the new configuration enables them.
+pub fn Game.reconfigure(mut g: Game, cfg: Config, seed: u64) {
+    let clean = sanitize(cfg)
+    let n = (clean.width * clean.height).to_u64()
+    if g.mines.len() < n {
+        g.mines.reserve(n - g.mines.len())
+    }
+    if g.adj.len() < n {
+        g.adj.reserve(n - g.adj.len())
+    }
+    if g.state.len() < n {
+        g.state.reserve(n - g.state.len())
+    }
+    if g.queue.cap() < n {
+        g.queue.reserve(n)
+    }
+    g.cfg = clean
+    g.reset(seed)
 }
 
+/// Enables or disables question marks. Disabling clears existing `?` marks.
 pub fn Game.set_marks_enabled(mut g: Game, enabled: bool) {
     g.cfg.marks_enabled = enabled
+    if !enabled {
+        let n = g.state.len()
+        for i in 0..n {
+            if g.state[i] == STATE_QUESTION {
+                g.state[i] = STATE_HIDDEN
+            }
+        }
+    }
 }
 
 pub fn Game.config(g: Game) -> Config { g.cfg }
 pub fn Game.width(g: Game) -> u32 { g.cfg.width }
 pub fn Game.height(g: Game) -> u32 { g.cfg.height }
 pub fn Game.status(g: Game) -> GameStatus { g.status_val }
-pub fn Game.mines_remaining(g: Game) -> i32 { g.cfg.mines.to_i32() }
-pub fn Game.elapsed_ms(_g: Game, _now_ns: u64) -> u64 { 0u64 }
-pub fn Game.elapsed_secs_display(_g: Game, _now_ns: u64) -> u32 { 0u32 }
-pub fn Game.cell_view(_g: Game, _x: u32, _y: u32) -> CellView { .Hidden }
-pub fn Game.cell_view_idx(_g: Game, _idx: u64) -> CellView { .Hidden }
-pub fn Game.reveal(mut _g: Game, _x: u32, _y: u32, _now_ns: u64) -> bool { false }
-pub fn Game.toggle_flag(mut _g: Game, _x: u32, _y: u32) -> bool { false }
-pub fn Game.can_chord(_g: Game, _x: u32, _y: u32) -> bool { false }
-pub fn Game.chord(mut _g: Game, _x: u32, _y: u32, _now_ns: u64) -> bool { false }
-pub fn Game.is_chord_preview_neighbor(_g: Game, _cx: u32, _cy: u32, _x: u32, _y: u32) -> bool { false }
+
+/// Remaining unflagged mines (`mines - flags`). Can go negative; snaps to `0`
+/// once the game is won.
+pub fn Game.mines_remaining(g: Game) -> i32 {
+    if g.status_val == .Won {
+        return 0
+    }
+    g.cfg.mines.to_i32() - g.flags_placed.to_i32()
+}
+
+/// Elapsed time in milliseconds: `0` when Ready, live while Playing, and the
+/// frozen final time after Won or Lost.
+pub fn Game.elapsed_ms(g: Game, now_ns: u64) -> u64 {
+    match g.status_val {
+        .Ready => 0u64,
+        .Playing => elapsed_between(g.start_ns, now_ns),
+        .Won => g.final_elapsed_ms,
+        .Lost => g.final_elapsed_ms,
+    }
+}
+
+/// Whole elapsed seconds for the three-digit LED timer, clamped to `0..=999`.
+pub fn Game.elapsed_secs_display(g: Game, now_ns: u64) -> u32 {
+    let secs = g.elapsed_ms(now_ns) / 1000u64
+    if secs > 999u64 {
+        999u32
+    } else {
+        secs.to_u32()
+    }
+}
+
+pub fn Game.cell_view(g: Game, x: u32, y: u32) -> CellView {
+    if x >= g.cfg.width || y >= g.cfg.height {
+        return .Hidden
+    }
+    g.view_state(y * g.cfg.width + x)
+}
+
+pub fn Game.cell_view_idx(g: Game, idx: u64) -> CellView {
+    if idx >= g.state.len() {
+        return .Hidden
+    }
+    g.view_state(idx.to_u32())
+}
+
+/// Reveals a cell. The first reveal relocates a mine under the cursor to the
+/// first non-mine cell scanning row by row from `(0, 0)`. Returns `true` when
+/// the click was accepted (including a detonation or a winning reveal).
+pub fn Game.reveal(mut g: Game, x: u32, y: u32, now_ns: u64) -> bool {
+    let w = g.cfg.width
+    let h = g.cfg.height
+    if x >= w || y >= h {
+        return false
+    }
+    if g.status_val == .Won || g.status_val == .Lost {
+        return false
+    }
+    let idx = y * w + x
+    let i = idx.to_u64()
+    let st = g.state[i]
+    if st == STATE_FLAGGED || st == STATE_REVEALED {
+        return false
+    }
+    if g.status_val == .Ready {
+        g.start_ns = now_ns
+        g.status_val = .Playing
+        if g.mines[i] != 0 {
+            g.relocate_mine(idx)
+        }
+    }
+    if g.mines[i] != 0 {
+        g.detonate(idx, now_ns)
+        return true
+    }
+    g.flood_reveal(idx)
+    g.check_win(now_ns)
+    true
+}
+
+/// Cycles a cell's mark: `Hidden -> Flagged -> Hidden`, or
+/// `Hidden -> Flagged -> Question -> Hidden` when marks are enabled.
+pub fn Game.toggle_flag(mut g: Game, x: u32, y: u32) -> bool {
+    if x >= g.cfg.width || y >= g.cfg.height {
+        return false
+    }
+    if g.status_val == .Won || g.status_val == .Lost {
+        return false
+    }
+    let i = (y * g.cfg.width + x).to_u64()
+    let st = g.state[i]
+    if st == STATE_REVEALED {
+        return false
+    }
+    if st == STATE_HIDDEN {
+        g.state[i] = STATE_FLAGGED
+        g.flags_placed += 1
+    } else if st == STATE_FLAGGED {
+        g.flags_placed -= 1
+        if g.cfg.marks_enabled {
+            g.state[i] = STATE_QUESTION
+        } else {
+            g.state[i] = STATE_HIDDEN
+        }
+    } else {
+        g.state[i] = STATE_HIDDEN
+    }
+    true
+}
+
+/// `true` iff the game is Playing, `(x, y)` is a revealed number, and the
+/// adjacent flag count equals that number.
+pub fn Game.can_chord(g: Game, x: u32, y: u32) -> bool {
+    if g.status_val != .Playing {
+        return false
+    }
+    let w = g.cfg.width
+    let h = g.cfg.height
+    if x >= w || y >= h {
+        return false
+    }
+    let i = (y * w + x).to_u64()
+    if g.state[i] != STATE_REVEALED {
+        return false
+    }
+    let adjacent = g.adj[i]
+    if adjacent == 0 {
+        return false
+    }
+    if g.flags_placed < adjacent.to_u32() {
+        return false
+    }
+    let x0 = axis_lo(x)
+    let x1 = axis_hi(x, w)
+    let y0 = axis_lo(y)
+    let y1 = axis_hi(y, h)
+    let flagged: u32 = 0
+    for ny in y0..=y1 {
+        let row = ny * w
+        for nx in x0..=x1 {
+            if nx != x || ny != y {
+                if g.state[(row + nx).to_u64()] == STATE_FLAGGED {
+                    flagged += 1
+                }
+            }
+        }
+    }
+    flagged == adjacent.to_u32()
+}
+
+/// Chords a satisfied number: reveals every adjacent unrevealed, unflagged
+/// cell (including `?` marks). Returns `true` if the chord revealed anything.
+pub fn Game.chord(mut g: Game, x: u32, y: u32, now_ns: u64) -> bool {
+    if !g.can_chord(x, y) {
+        return false
+    }
+    let w = g.cfg.width
+    let h = g.cfg.height
+    let idx = y * w + x
+    let x0 = axis_lo(x)
+    let x1 = axis_hi(x, w)
+    let y0 = axis_lo(y)
+    let y1 = axis_hi(y, h)
+    let safe_total = w * h - g.cfg.mines
+    let acted = false
+    for ny in y0..=y1 {
+        let row = ny * w
+        for nx in x0..=x1 {
+            let nidx = row + nx
+            if nidx == idx {
+                continue
+            }
+            let i = nidx.to_u64()
+            let st = g.state[i]
+            if st == STATE_REVEALED || st == STATE_FLAGGED {
+                continue
+            }
+            acted = true
+            if g.mines[i] != 0 {
+                g.detonate(nidx, now_ns)
+                return true
+            }
+            g.flood_reveal(nidx)
+            if g.revealed_count == safe_total {
+                g.check_win(now_ns)
+                return true
+            }
+        }
+    }
+    acted
+}
+
+/// `true` iff `(x, y)` is a valid cell inside the 3x3 neighborhood of
+/// `(cx, cy)` that is unrevealed and unflagged (`Hidden` or `Question`).
+pub fn Game.is_chord_preview_neighbor(g: Game, cx: u32, cy: u32, x: u32, y: u32) -> bool {
+    if x >= g.cfg.width || y >= g.cfg.height {
+        return false
+    }
+    if cx >= g.cfg.width || cy >= g.cfg.height {
+        return false
+    }
+    let dx = if x >= cx { x - cx } else { cx - x }
+    let dy = if y >= cy { y - cy } else { cy - y }
+    if dx > 1 || dy > 1 {
+        return false
+    }
+    let v = g.cell_view(x, y)
+    v == .Hidden || v == .Question
+}
+
+/// Clears the board and places `cfg.mines` mines with a partial Fisher-Yates
+/// shuffle driven by SplitMix64.
+priv fn Game.place_mines(mut g: Game, seed: u64) {
+    let n = g.cfg.width * g.cfg.height
+    let m = g.cfg.mines
+    g.queue.clear()
+    for i in 0..n {
+        g.queue.push(i)
+    }
+    let rng: u64 = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed }
+    for i in 0..m {
+        rng = splitmix64(rng)
+        let j = i + (rng % (n - i).to_u64()).to_u32()
+        g.queue.swap(i.to_u64(), j.to_u64())
+    }
+    for i in 0..m {
+        let cell = g.queue[i.to_u64()]
+        g.mines[cell.to_u64()] = 1
+    }
+    g.queue.clear()
+    g.recompute_adj()
+}
+
+/// Recomputes every cell's adjacent mine count in row-major order.
+priv fn Game.recompute_adj(mut g: Game) {
+    let w = g.cfg.width
+    let h = g.cfg.height
+    g.adj.clear()
+    for y in 0..h {
+        let y0 = axis_lo(y)
+        let y1 = axis_hi(y, h)
+        for x in 0..w {
+            let x0 = axis_lo(x)
+            let x1 = axis_hi(x, w)
+            let count: u8 = 0
+            for ny in y0..=y1 {
+                let row = ny * w
+                for nx in x0..=x1 {
+                    if nx != x || ny != y {
+                        if g.mines[(row + nx).to_u64()] != 0 {
+                            count += 1
+                        }
+                    }
+                }
+            }
+            g.adj.push(count)
+        }
+    }
+}
+
+/// Moves a mine from `idx` to the first non-mine cell in row-major order and
+/// recomputes adjacency.
+priv fn Game.relocate_mine(mut g: Game, idx: u32) {
+    let n = g.cfg.width * g.cfg.height
+    let target = idx
+    for i in 0..n {
+        let j = i.to_u64()
+        if i != idx && g.mines[j] == 0 {
+            target = i
+            break
+        }
+    }
+    g.mines[idx.to_u64()] = 0
+    g.mines[target.to_u64()] = 1
+    g.recompute_adj()
+}
+
+/// Reveals one safe cell; a zero-adjacent cell expands iteratively through
+/// its neighbors using the pre-allocated queue.
+priv fn Game.flood_reveal(mut g: Game, start: u32) {
+    let w = g.cfg.width
+    let h = g.cfg.height
+    let si = start.to_u64()
+    g.queue.clear()
+    g.state[si] = STATE_REVEALED
+    g.revealed_count += 1
+    if g.adj[si] == 0 {
+        g.queue.push(start)
+    }
+    let head: u64 = 0
+    while head < g.queue.len() {
+        let cur = g.queue[head]
+        head += 1
+        let cx = cur % w
+        let cy = cur / w
+        let x0 = axis_lo(cx)
+        let x1 = axis_hi(cx, w)
+        let y0 = axis_lo(cy)
+        let y1 = axis_hi(cy, h)
+        for ny in y0..=y1 {
+            let row = ny * w
+            for nx in x0..=x1 {
+                let nidx = row + nx
+                if nidx != cur {
+                    let ni = nidx.to_u64()
+                    let st = g.state[ni]
+                    if st != STATE_REVEALED && st != STATE_FLAGGED {
+                        g.state[ni] = STATE_REVEALED
+                        g.revealed_count += 1
+                        if g.adj[ni] == 0 {
+                            g.queue.push(nidx)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Detonates the mine at `idx`, freezing the timer and ending the game.
+priv fn Game.detonate(mut g: Game, idx: u32, now_ns: u64) {
+    g.state[idx.to_u64()] = STATE_REVEALED
+    g.exploded_idx = idx
+    g.final_elapsed_ms = elapsed_between(g.start_ns, now_ns)
+    g.status_val = .Lost
+}
+
+/// Transitions to Won once every safe cell has been revealed, auto-flagging
+/// all remaining unflagged mines and freezing the timer.
+priv fn Game.check_win(mut g: Game, now_ns: u64) {
+    let n = g.cfg.width * g.cfg.height
+    if g.revealed_count != n - g.cfg.mines {
+        return
+    }
+    for i in 0..n.to_u64() {
+        if g.mines[i] != 0 && g.state[i] != STATE_FLAGGED {
+            g.state[i] = STATE_FLAGGED
+            g.flags_placed += 1
+        }
+    }
+    g.final_elapsed_ms = elapsed_between(g.start_ns, now_ns)
+    g.status_val = .Won
+}
+
+/// Maps a cell index to its public view, applying the Lost end-state rules.
+priv fn Game.view_state(g: Game, idx: u32) -> CellView {
+    let i = idx.to_u64()
+    let st = g.state[i]
+    if g.status_val == .Lost {
+        if idx == g.exploded_idx {
+            return .ExplodedMine
+        }
+        if g.mines[i] != 0 {
+            if st == STATE_FLAGGED {
+                return .Flagged
+            }
+            return .Mine
+        }
+        if st == STATE_FLAGGED {
+            return .WrongFlag
+        }
+    }
+    if st == STATE_HIDDEN {
+        return .Hidden
+    }
+    if st == STATE_FLAGGED {
+        return .Flagged
+    }
+    if st == STATE_QUESTION {
+        return .Question
+    }
+    .Revealed { adjacent: g.adj[i] }
+}

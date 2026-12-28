@@ -1,0 +1,348 @@
+namespace bloodsweeper.assets
+
+/// Status emblem states.
+@derive(Copy, Eq, Show)
+pub enum Mood {
+    Idle
+    Tense
+    Victory
+    Dead
+}
+
+/// What one board tile shows, including the transient pressed look.
+@derive(Copy, Eq, Show)
+pub enum Tile {
+    Raised
+    Pressed
+    Flag
+    Question
+    QuestionPressed
+    Number { n: u8 }
+    Mine
+    Exploded
+    WrongFlag
+}
+
+/// Tiles per memoized board canvas. Ten 5-bit tile codes fit one `u64` stamp, and ten of the
+/// busiest tiles stay inside the canvas limit of 256 strokes.
+pub const CHUNK: u32 = 10
+
+const CODE_BITS: u64 = 5
+const COUNT_SHIFT: u64 = 50
+const SIZE_SHIFT: u64 = 54
+
+pub fn Tile.code(t: Tile) -> u64 {
+    match t {
+        .Raised => 0
+        .Pressed => 1
+        .Flag => 2
+        .Question => 3
+        .QuestionPressed => 4
+        .Number(n) => 5 + n.to_u64()
+        .Mine => 14
+        .Exploded => 15
+        .WrongFlag => 16
+    }
+}
+
+pub fn Tile.from_code(code: u64) -> Tile {
+    match code {
+        0 => .Raised
+        1 => .Pressed
+        2 => .Flag
+        3 => .Question
+        4 => .QuestionPressed
+        14 => .Mine
+        15 => .Exploded
+        16 => .WrongFlag
+        n => .Number((n - 5).to_u8())
+    }
+}
+
+fn Tile.is_raised(t: Tile) -> bool {
+    t is .Raised | .Flag | .Question | .WrongFlag
+}
+
+/// Everything a chunk canvas depends on, packed exactly: tile codes, tile count and tile size.
+pub fn chunk_header(count: u32, tile_px: u32) -> u64 {
+    (count.to_u64() << COUNT_SHIFT) | (tile_px.to_u64() << SIZE_SHIFT)
+}
+
+pub fn chunk_with(packed: u64, slot: u32, t: Tile) -> u64 {
+    packed | (t.code() << (slot.to_u64() * CODE_BITS))
+}
+
+pub fn chunk_tile(packed: u64, slot: u32) -> Tile {
+    Tile.from_code((packed >> (slot.to_u64() * CODE_BITS)) & 31)
+}
+
+pub fn chunk_count(packed: u64) -> u32 { ((packed >> COUNT_SHIFT) & 15).to_u32() }
+
+pub fn chunk_tile_px(packed: u64) -> u32 { (packed >> SIZE_SHIFT).to_u32() }
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+fn ink(hex: u32) -> ui.Color { bloodsweeper.theme.rgb(hex) }
+
+fn pen(width: f32, hex: u32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink: ink(hex) }
+}
+
+fn stroke(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, hex: u32) {
+    c.line(pt(x0, y0), pt(x1, y1), pen(width, hex))
+}
+
+fn fill(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, hex: u32) {
+    stroke(mut c, x, y + h * 0.5, x + w, y + h * 0.5, h, hex)
+}
+
+/// Solid pennant from a vertical hoist at `x` to a tip, laid as a fan of strokes: the Windows host
+/// draws no canvas triangles (`ui.CAP_TRIS`).
+fn pennant(mut c: ui.canvas.Ctx, x: f32, top: f32, bottom: f32, tip_x: f32, hex: u32) {
+    let ribs: u32 = 6
+    let step = (bottom - top) / ribs.to_f32()
+    let tip_y = (top + bottom) * 0.5
+    for i in 0..ribs {
+        stroke(mut c, tip_x, tip_y, x, top + step * (i.to_f32() + 0.5), step * 1.3, hex)
+    }
+}
+
+fn disc(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, hex: u32) {
+    c.arc(pt(x, y), r * 0.5, 0.0, 6.2831855, pen(r, hex))
+}
+
+fn draw_mine(mut c: ui.canvas.Ctx, x: f32, y: f32, s: f32, body: u32, glint: u32) {
+    let cx = x + s * 0.5
+    let cy = y + s * 0.5
+    let long = s * 0.36
+    let diag = s * 0.23
+    stroke(mut c, cx - long, cy, cx + long, cy, s * 0.09, body)
+    stroke(mut c, cx, cy - long, cx, cy + long, s * 0.09, body)
+    stroke(mut c, cx - diag, cy - diag, cx + diag, cy + diag, s * 0.09, body)
+    stroke(mut c, cx - diag, cy + diag, cx + diag, cy - diag, s * 0.09, body)
+    disc(mut c, cx, cy, s * 0.23, body)
+    let g = s * 0.1
+    fill(mut c, cx - g * 1.3, cy - g * 1.3, g, g, glint)
+}
+
+fn draw_flag(mut c: ui.canvas.Ctx, x: f32, y: f32, s: f32) {
+    let mast = x + s * 0.6
+    pennant(mut c, mast, y + s * 0.2, y + s * 0.58, x + s * 0.22, bloodsweeper.theme.CRIMSON)
+    fill(mut c, mast - s * 0.02, y + s * 0.2, s * 0.08, s * 0.5, bloodsweeper.theme.TEXT)
+    fill(mut c, x + s * 0.38, y + s * 0.68, s * 0.38, s * 0.06, bloodsweeper.theme.MUTED)
+    fill(mut c, x + s * 0.28, y + s * 0.74, s * 0.56, s * 0.08, bloodsweeper.theme.TEXT)
+}
+
+fn draw_question(mut c: ui.canvas.Ctx, x: f32, y: f32, s: f32) {
+    let hex = bloodsweeper.theme.TEXT
+    let w = s * 0.1
+    let l = x + s * 0.34
+    let r = x + s * 0.66
+    let top = y + s * 0.24
+    let mid = y + s * 0.48
+    let cx = x + s * 0.5
+    fill(mut c, l, top, r - l, w, hex)
+    fill(mut c, l, top, w, s * 0.16, hex)
+    fill(mut c, r - w, top, w, mid - top + w, hex)
+    fill(mut c, cx - w * 0.5, mid, r - cx + w * 0.5, w, hex)
+    fill(mut c, cx - w * 0.5, mid, w, s * 0.16, hex)
+    fill(mut c, cx - w * 0.5, y + s * 0.7, w, w, hex)
+}
+
+/// Square-cut numeral built from horizontal and vertical bars, so it stays sharp at any size.
+fn draw_number(mut c: ui.canvas.Ctx, x: f32, y: f32, s: f32, n: u8) {
+    if n == 0 { return }
+    let hex = bloodsweeper.theme.digit_hex(n)
+    let w = std.f32.round(s * 0.12)
+    let gw = std.f32.round(s * 0.46)
+    let gh = w * 3.0 + std.f32.round(s * 0.17) * 2.0
+    let l = std.f32.round(x + (s - gw) * 0.5)
+    let t = std.f32.round(y + (s - gh) * 0.5)
+    let r = l + gw - w
+    let b = t + gh - w
+    let m = std.f32.round(t + (gh - w) * 0.5)
+    match n {
+        1 => {
+            let cx = std.f32.round(l + (gw - w) * 0.5)
+            fill(mut c, cx, t, w, gh, hex)
+            fill(mut c, cx - w, t + w * 0.5, w, w, hex)
+            fill(mut c, l, b, gw, w, hex)
+        }
+        4 => {
+            fill(mut c, l, t, w, m - t + w, hex)
+            fill(mut c, l, m, gw, w, hex)
+            fill(mut c, r, t, w, gh, hex)
+        }
+        7 => {
+            fill(mut c, l, t, gw, w, hex)
+            stroke(mut c, r + w * 0.5, t + w * 0.5, l + gw * 0.38, t + gh, w * 1.15, hex)
+        }
+        _ => {
+            fill(mut c, l, t, gw, w, hex)
+            fill(mut c, l, m, gw, w, hex)
+            fill(mut c, l, b, gw, w, hex)
+            if n == 5 || n == 6 || n == 8 { fill(mut c, l, t, w, m - t, hex) }
+            if n == 2 || n == 3 || n == 8 { fill(mut c, r, t, w, m - t, hex) }
+            if n == 2 || n == 6 || n == 8 { fill(mut c, l, m, w, b - m, hex) }
+            if n != 2 { fill(mut c, r, m, w, b - m, hex) }
+        }
+    }
+}
+
+fn draw_tile(mut c: ui.canvas.Ctx, x: f32, s: f32, t: Tile) {
+    if t.is_raised() {
+        fill(mut c, x, 0.0, s, s, bloodsweeper.theme.RAISED)
+        fill(mut c, x, s - 2.0, s, 2.0, bloodsweeper.theme.BEVEL_DARK)
+        fill(mut c, x + s - 2.0, 0.0, 2.0, s, bloodsweeper.theme.BEVEL_DARK)
+        fill(mut c, x, 0.0, s - 1.0, 2.0, bloodsweeper.theme.BEVEL_LIGHT)
+        fill(mut c, x, 0.0, 2.0, s - 1.0, bloodsweeper.theme.BEVEL_LIGHT)
+    } else {
+        let hot = t is .Exploded
+        fill(mut c, x, 0.0, s, s, if hot { bloodsweeper.theme.CRIMSON } else { bloodsweeper.theme.SUNKEN })
+        fill(mut c, x, s - 1.0, s, 1.0, bloodsweeper.theme.BORDER)
+        fill(mut c, x + s - 1.0, 0.0, 1.0, s, bloodsweeper.theme.BORDER)
+    }
+    match t {
+        .Raised | .Pressed => {}
+        .Flag => draw_flag(mut c, x, 0.0, s)
+        .Question | .QuestionPressed => draw_question(mut c, x, 0.0, s)
+        .Number(n) => draw_number(mut c, x, 0.0, s, n)
+        .Mine => draw_mine(mut c, x, 0.0, s, bloodsweeper.theme.MUTED, bloodsweeper.theme.CRIMSON)
+        .Exploded => draw_mine(mut c, x, 0.0, s, bloodsweeper.theme.CANVAS, bloodsweeper.theme.CRIMSON)
+        .WrongFlag => {
+            draw_mine(mut c, x, 0.0, s, bloodsweeper.theme.MUTED, bloodsweeper.theme.CRIMSON)
+            let a = s * 0.18
+            let b = s * 0.82
+            stroke(mut c, x + a, a, x + b, b, s * 0.12, bloodsweeper.theme.CRIMSON)
+            stroke(mut c, x + a, b, x + b, a, s * 0.12, bloodsweeper.theme.CRIMSON)
+        }
+    }
+}
+
+pub fn draw_chunk(mut c: ui.canvas.Ctx, packed: u64) {
+    let s = chunk_tile_px(packed).to_f32()
+    for i in 0..chunk_count(packed) {
+        draw_tile(mut c, i.to_f32() * s, s, chunk_tile(packed, i))
+    }
+}
+
+/// Seven-segment glyphs as bits `gfedcba`: digits `0..=9`, then the minus sign.
+const SEGMENTS: [u8; 11] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x40]
+const MINUS: u64 = 10
+
+/// Splits a counter into three glyph indexes, clamped to `-99..=999`.
+pub fn led_glyphs(value: i32) -> (u64, u64, u64) {
+    let v = std.num.clamp(value, -99, 999)
+    if v < 0 {
+        let m = (0 - v).to_u64()
+        return (MINUS, m / 10, m % 10)
+    }
+    let p = v.to_u64()
+    (p / 100, (p / 10) % 10, p % 10)
+}
+
+/// Segments taper through three nested bars, longest and thinnest first.
+fn seg_h(mut c: ui.canvas.Ctx, x0: f32, x1: f32, y: f32, w: f32, hex: u32) {
+    for i in 1..=3 {
+        let part = w * i.to_f32() / 3.0
+        stroke(mut c, x0 + part * 0.5, y, x1 - part * 0.5, y, part, hex)
+    }
+}
+
+fn seg_v(mut c: ui.canvas.Ctx, x: f32, y0: f32, y1: f32, w: f32, hex: u32) {
+    for i in 1..=3 {
+        let part = w * i.to_f32() / 3.0
+        stroke(mut c, x, y0 + part * 0.5, x, y1 - part * 0.5, part, hex)
+    }
+}
+
+fn led_ink(bits: u8, seg: u8) -> u32 {
+    if ((bits >> seg) & 1) == 1 { bloodsweeper.theme.CRIMSON } else { bloodsweeper.theme.LED_OFF }
+}
+
+fn draw_led_digit(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, glyph: u64) {
+    let bits = SEGMENTS[glyph]
+    let t: f32 = 4.0
+    let k: f32 = 0.5
+    let l = x + t * 0.5
+    let r = x + w - t * 0.5
+    let top = y + t * 0.5
+    let bot = y + h - t * 0.5
+    let mid = y + h * 0.5
+    seg_h(mut c, l + k, r - k, top, t, led_ink(bits, 0))
+    seg_v(mut c, r, top + k, mid - k, t, led_ink(bits, 1))
+    seg_v(mut c, r, mid + k, bot - k, t, led_ink(bits, 2))
+    seg_h(mut c, l + k, r - k, bot, t, led_ink(bits, 3))
+    seg_v(mut c, l, mid + k, bot - k, t, led_ink(bits, 4))
+    seg_v(mut c, l, top + k, mid - k, t, led_ink(bits, 5))
+    seg_h(mut c, l + k, r - k, mid, t, led_ink(bits, 6))
+}
+
+pub const LED_W: f32 = 66.0
+pub const LED_H: f32 = 36.0
+
+/// Three-digit seven-segment display inside a recessed bezel of `LED_W` by `LED_H` points.
+pub fn draw_led(mut c: ui.canvas.Ctx, value: i32) {
+    fill(mut c, 0.0, 0.0, LED_W, LED_H, bloodsweeper.theme.LED_BEZEL)
+    fill(mut c, 0.0, 0.0, LED_W, 1.0, 0x000000)
+    fill(mut c, 0.0, 0.0, 1.0, LED_H, 0x000000)
+    fill(mut c, 0.0, LED_H - 1.0, LED_W, 1.0, bloodsweeper.theme.BORDER)
+    fill(mut c, LED_W - 1.0, 0.0, 1.0, LED_H, bloodsweeper.theme.BORDER)
+    let (a, b, d) = led_glyphs(value)
+    draw_led_digit(mut c, 6.0, 5.0, 15.0, 26.0, a)
+    draw_led_digit(mut c, 25.5, 5.0, 15.0, 26.0, b)
+    draw_led_digit(mut c, 45.0, 5.0, 15.0, 26.0, d)
+}
+
+fn cross(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, hex: u32) {
+    stroke(mut c, x - r, y - r, x + r, y + r, 2.2, hex)
+    stroke(mut c, x - r, y + r, x + r, y - r, 2.2, hex)
+}
+
+/// Octagonal status emblem filling a square box `s` points wide.
+pub fn draw_emblem(mut c: ui.canvas.Ctx, s: f32, mood: Mood) {
+    let cx = s * 0.5
+    let cy = s * 0.5
+    let r = s * 0.4
+    let k = r * 0.4142
+    let xs: [f32; 8] = [cx - k, cx + k, cx + r, cx + r, cx + k, cx - k, cx - r, cx - r]
+    let ys: [f32; 8] = [cy - r, cy - r, cy - k, cy + k, cy + r, cy + r, cy + k, cy - k]
+    let rim = if mood is .Dead { bloodsweeper.theme.CRIMSON } else { bloodsweeper.theme.TEXT }
+    disc(mut c, cx, cy, r, bloodsweeper.theme.SUNKEN)
+    let edge = ui.canvas.StrokeStyle { width: 2.0, ink: ink(rim), caps: ui.CAP_ROUND }
+    for i in 0..8 {
+        let j = (i + 1) % 8
+        c.line(pt(xs[i], ys[i]), pt(xs[j], ys[j]), edge)
+    }
+    let face = bloodsweeper.theme.TEXT
+    let eye_y = cy - s * 0.08
+    let eye_dx = s * 0.15
+    let mouth_y = cy + s * 0.15
+    match mood {
+        .Idle => {
+            fill(mut c, cx - eye_dx - 2.0, eye_y - 2.0, 4.0, 4.0, face)
+            fill(mut c, cx + eye_dx - 2.0, eye_y - 2.0, 4.0, 4.0, face)
+            stroke(mut c, cx - s * 0.17, mouth_y - 2.0, cx - s * 0.08, mouth_y + 2.0, 2.0, face)
+            stroke(mut c, cx - s * 0.09, mouth_y + 2.0, cx + s * 0.09, mouth_y + 2.0, 2.0, face)
+            stroke(mut c, cx + s * 0.08, mouth_y + 2.0, cx + s * 0.17, mouth_y - 2.0, 2.0, face)
+        }
+        .Tense => {
+            fill(mut c, cx - eye_dx - 2.0, eye_y - 3.0, 4.0, 6.0, face)
+            fill(mut c, cx + eye_dx - 2.0, eye_y - 3.0, 4.0, 6.0, face)
+            c.arc(pt(cx, mouth_y + 1.0), 3.2, 0.0, 6.2831855, pen(2.0, face))
+        }
+        .Victory => {
+            let v = bloodsweeper.theme.CRIMSON
+            fill(mut c, cx - r, eye_y - 4.0, r * 2.0, 3.0, v)
+            fill(mut c, cx - s * 0.27, eye_y - 3.0, s * 0.22, 7.0, v)
+            fill(mut c, cx + s * 0.05, eye_y - 3.0, s * 0.22, 7.0, v)
+            stroke(mut c, cx - s * 0.14, mouth_y, cx - s * 0.05, mouth_y + 2.5, 2.0, face)
+            stroke(mut c, cx - s * 0.06, mouth_y + 2.5, cx + s * 0.17, mouth_y - 2.0, 2.0, face)
+        }
+        .Dead => {
+            cross(mut c, cx - eye_dx, eye_y, 3.0, bloodsweeper.theme.CRIMSON)
+            cross(mut c, cx + eye_dx, eye_y, 3.0, bloodsweeper.theme.CRIMSON)
+            fill(mut c, cx - s * 0.13, mouth_y, s * 0.26, 2.0, face)
+        }
+    }
+}

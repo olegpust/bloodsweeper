@@ -1,0 +1,263 @@
+namespace bloodsweeper
+
+const PAD: f32 = 8.0
+const GAP: f32 = 6.0
+const BAR_H: f32 = 26.0
+const HEADER_H: f32 = 48.0
+const STATUS_H: f32 = 22.0
+/// Narrowest board that still fits the top bar.
+const MIN_BOARD_W: u32 = 288
+const EMBLEM: f32 = 38.0
+
+/// Tile edge in points: 24, growing to 32 on narrow boards so the window stays tight around them.
+pub fn tile_px(cfg: engine.Config) -> u32 {
+    std.num.clamp(MIN_BOARD_W / cfg.width, 24, 32)
+}
+
+/// Exact content size for the board plus its chrome.
+pub fn window_size(cfg: engine.Config) -> ui.Size {
+    let t = tile_px(cfg)
+    let chrome_h = PAD * 2.0 + BAR_H + HEADER_H + STATUS_H + GAP * 3.0
+    ui.Size { w: (cfg.width * t).to_f32() + PAD * 2.0, h: (cfg.height * t).to_f32() + chrome_h }
+}
+
+fn fixed(w: f32, h: f32) -> ui.Box {
+    ui.Box { w: ui.Sizing.fixed(w), h: ui.Sizing.fixed(h) }
+}
+
+fn pill(mut v: ui.View<Msg>, key: str, label: str, w: f32, active: bool, move msg: Msg) {
+    let style = v.style(bloodsweeper.theme.pill_style(active))
+    v.button_box(key, label, ui.Sizing.fixed(w), ui.Sizing.fixed(BAR_H), style, move msg)
+}
+
+fn draw_bar(s: AppState, mut v: ui.View<Msg>) {
+    let active = s.game.config().preset
+    v.row("bar", ui.Box { h: ui.Sizing.fixed(BAR_H), gap: 4.0, justify: .SpaceBetween }) { mut v =>
+        v.row("presets", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            pill(mut v, "beg", "Beg", 40.0, active is .Beginner, Msg.Start(.Beginner))
+            pill(mut v, "int", "Int", 40.0, active is .Intermediate, Msg.Start(.Intermediate))
+            pill(mut v, "exp", "Exp", 40.0, active is .Expert, Msg.Start(.Expert))
+            pill(mut v, "custom", "Custom", 60.0, active is .Custom, Msg.Open(.Custom))
+        }
+        v.row("tools", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            pill(mut v, "marks", "?", 28.0, s.marks, Msg.ToggleMarks)
+            v.describe_switch(s.marks)
+            pill(mut v, "best", "Best", 46.0, false, Msg.Open(.Best))
+        }
+    }
+}
+
+fn draw_header(s: AppState, mut v: ui.View<Msg>) {
+    let mines = s.game.mines_remaining()
+    let secs = s.game.elapsed_secs_display(s.now_ns).to_i32()
+    let face = mood(s)
+    let led = ui.Size { w: bloodsweeper.assets.LED_W, h: bloodsweeper.assets.LED_H }
+    let panel = v.style(bloodsweeper.theme.surface_style(bloodsweeper.theme.PANEL))
+    let button = v.style(ui.Style {
+        hover_bg: .Some(bloodsweeper.theme.rgb(bloodsweeper.theme.BURGUNDY))
+        ..bloodsweeper.theme.surface_style(bloodsweeper.theme.RAISED)
+    })
+    let bar = ui.Box { style: panel, h: ui.Sizing.fixed(HEADER_H), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(6.0, 0.0) }
+    v.row("header", bar) { mut v =>
+        v.canvas_static("mines", led) { mut c => bloodsweeper.assets.draw_led(mut c, mines) }
+        v.describe_image("Mines remaining: $mines")
+        v.stack("reset", ui.Box { style: button, ..fixed(EMBLEM, EMBLEM) }) { mut v =>
+            v.canvas_static("emblem", ui.Size { w: EMBLEM, h: EMBLEM }) { mut c =>
+                bloodsweeper.assets.draw_emblem(mut c, EMBLEM, face)
+            }
+        }
+        v.on_click(Msg.NewGame)
+        v.describe_click_label("New game")
+        v.canvas_static("timer", led) { mut c => bloodsweeper.assets.draw_led(mut c, secs) }
+        v.describe_image("Seconds: $secs")
+    }
+}
+
+fn draw_board_chunk(mut v: ui.View<Msg>, packed: u64) {
+    let px = bloodsweeper.assets.chunk_tile_px(packed)
+    let size = ui.Size { w: (bloodsweeper.assets.chunk_count(packed) * px).to_f32(), h: px.to_f32() }
+    v.canvas_static("tiles", size) { mut c => bloodsweeper.assets.draw_chunk(mut c, packed) }
+}
+
+/// Packs `count` tiles of row `y` starting at column `x0` into one chunk stamp.
+fn pack_chunk(s: AppState, x0: u32, y: u32, count: u32, px: u32) -> u64 {
+    let packed = bloodsweeper.assets.chunk_header(count, px)
+    for i in 0..count {
+        packed = bloodsweeper.assets.chunk_with(packed, i, tile_at(s, x0 + i, y))
+    }
+    packed
+}
+
+fn cell_from(cfg: engine.Config, x: f32, y: f32) -> Option<Cell> {
+    if x < 0.0 || y < 0.0 { return .None }
+    let px = tile_px(cfg)
+    if x >= (cfg.width * px).to_f32() || y >= (cfg.height * px).to_f32() { return .None }
+    .Some(Cell { x: (x / px.to_f32()).to_u32(), y: (y / px.to_f32()).to_u32() })
+}
+
+fn board_input(s: AppState, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let cell = cell_from(s.game.config(), e.x, e.y)
+    match e.kind {
+        .Down { button, .. } => .Send(Msg.Down { button, cell, at_ns: e.time_ns })
+        .Up(button) => .Send(Msg.Up { button, cell })
+        .Cancel => .Send(Msg.Cancel(e.time_ns))
+        .Move => if s.hold is .Idle { .Pass } else if s.hover == cell { .Take } else { .Send(Msg.Move(cell)) }
+        _ => .Pass
+    }
+}
+
+fn draw_board(s: AppState, mut v: ui.View<Msg>) {
+    let cfg = s.game.config()
+    let px = tile_px(cfg)
+    let step = bloodsweeper.assets.CHUNK
+    v.col("board", fixed((cfg.width * px).to_f32(), (cfg.height * px).to_f32())) { mut v =>
+        for y in 0..cfg.height {
+            v.row_ix(y.to_u64(), ui.Box { h: ui.Sizing.fixed(px.to_f32()) }) { mut v =>
+                let x: u32 = 0
+                while x < cfg.width {
+                    let count = std.num.min(step, cfg.width - x)
+                    v.memo_prefixed("chunk", (x / step).to_u64(), pack_chunk(s, x, y, count, px), draw_board_chunk)
+                    x += count
+                }
+            }
+        }
+    }
+    if s.panel is .Closed {
+        v.on_input { move e => board_input(s, move e) }
+    }
+}
+
+fn label(mut v: ui.View<Msg>, key: str, text: str, hex: u32, w: ui.Sizing) {
+    let style = v.style(bloodsweeper.theme.text_style(hex, 12.0, ui.FACE_MEDIUM))
+    v.text_box(key, text, w, .Hug, style)
+}
+
+fn heading(mut v: ui.View<Msg>, text: str) {
+    let style = v.style(bloodsweeper.theme.text_style(bloodsweeper.theme.TEXT, 14.0, ui.FACE_SEMIBOLD))
+    v.text("title", text, style)
+    v.describe_heading()
+}
+
+fn draw_stepper(mut v: ui.View<Msg>, key: str, name: str, value: str, dim: Dim) {
+    let field = v.style(ui.Style {
+        color: .Some(bloodsweeper.theme.rgb(bloodsweeper.theme.TEXT))
+        font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO)
+        pad: ui.Insets.xy(8.0, 4.0)
+        ..bloodsweeper.theme.surface_style(bloodsweeper.theme.SUNKEN)
+    })
+    v.row(key, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        label(mut v, "name", name, bloodsweeper.theme.MUTED, .Fill)
+        pill(mut v, "less", "-", 26.0, false, Msg.Step { dim, up: false })
+        let spec = ui.FieldSpec { w: ui.Sizing.fixed(62.0), h: ui.Sizing.fixed(BAR_H), style: field }
+        v.field("value", name, value, spec) { move text => Msg.Edit { dim, text: move text } }
+        pill(mut v, "more", "+", 26.0, false, Msg.Step { dim, up: true })
+    }
+}
+
+fn draw_custom(s: AppState, mut v: ui.View<Msg>) {
+    let legal = draft_config(s)
+    heading(mut v, "Custom board")
+    draw_stepper(mut v, "width", "Width 9-50", s.draft_w, .Width)
+    draw_stepper(mut v, "height", "Height 9-30", s.draft_h, .Height)
+    draw_stepper(mut v, "mines", "Mines 1-${legal.width * legal.height - 1}", s.draft_m, .Mines)
+    v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+        pill(mut v, "cancel", "Cancel", 64.0, false, Msg.ClosePanel)
+        pill(mut v, "apply", "Apply", 64.0, true, Msg.ApplyCustom)
+    }
+}
+
+fn best_row(s: AppState, mut v: ui.View<Msg>, key: str, name: str, preset: engine.Preset) {
+    let best = s.scores.get(preset)
+    let text = match best {
+        .Some(ms) => engine.scores.format_time_ms(ms)
+        .None => "--"
+    }
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        label(mut v, "name", name, bloodsweeper.theme.MUTED, .Fill)
+        label(mut v, "time", text, if best is .Some(_) { bloodsweeper.theme.TEXT } else { bloodsweeper.theme.FAINT }, .Hug)
+    }
+}
+
+fn draw_best(s: AppState, mut v: ui.View<Msg>) {
+    heading(mut v, "Best times")
+    best_row(s, mut v, "b", "Beginner", .Beginner)
+    best_row(s, mut v, "i", "Intermediate", .Intermediate)
+    best_row(s, mut v, "e", "Expert", .Expert)
+    v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+        pill(mut v, "clear", "Reset Scores", 96.0, false, Msg.ResetScores)
+        pill(mut v, "close", "Close", 64.0, true, Msg.ClosePanel)
+    }
+}
+
+/// Dims the board and centres the open panel over it.
+fn draw_panel(s: AppState, mut v: ui.View<Msg>) {
+    if s.panel is .Closed { return }
+    let cfg = s.game.config()
+    let px = tile_px(cfg)
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(bloodsweeper.theme.CANVAS, 0.6)), pad: ui.Insets.zero() })
+    let card = v.style(ui.Style { radius: 4.0, ..bloodsweeper.theme.surface_style(bloodsweeper.theme.PANEL) })
+    let box = ui.Box { style: card, w: ui.Sizing.fixed(264.0), gap: 10.0, pad: ui.Insets.all(14.0) }
+    let cover = ui.Box { style: shade, align: .Center, justify: .Center, ..fixed((cfg.width * px).to_f32(), (cfg.height * px).to_f32()) }
+    v.col("shade", cover) { mut v =>
+        if s.panel is .Custom {
+            v.col("custom-panel", box) { mut v => draw_custom(s, mut v) }
+        } else {
+            v.col("best-panel", box) { mut v => draw_best(s, mut v) }
+        }
+    }
+}
+
+fn draw_status(s: AppState, mut v: ui.View<Msg>) {
+    let time = engine.scores.format_time_ms(s.game.elapsed_ms(s.now_ns))
+    let row = ui.Box { h: ui.Sizing.fixed(STATUS_H), gap: 8.0, align: .Center, justify: .Center }
+    v.row("status", row) { mut v =>
+        match s.game.status() {
+            .Won => {
+                label(mut v, "won", "Cleared in $time", bloodsweeper.theme.TEXT, .Hug)
+                if s.new_best {
+                    let badge = v.style(ui.Style { bg: .Some(bloodsweeper.theme.rgb(bloodsweeper.theme.CRIMSON)), radius: 3.0 })
+                    let ink = v.style(bloodsweeper.theme.text_style(bloodsweeper.theme.TEXT, 11.0, ui.FACE_BOLD))
+                    v.row("badge", ui.Box { style: badge, w: .Hug, pad: ui.Insets.xy(6.0, 2.0) }) { mut v => v.text("text", "NEW BEST", ink) }
+                }
+            }
+            .Lost => label(mut v, "lost", "Detonated at $time", bloodsweeper.theme.MUTED, .Hug)
+            _ => {
+                if s.scores.get(s.game.config().preset) is .Some(ms) {
+                    label(mut v, "pb", "Best ${engine.scores.format_time_ms(ms)}", bloodsweeper.theme.FAINT, .Hug)
+                }
+            }
+        }
+    }
+}
+
+fn bind_keys(s: AppState, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(.Char('r'), plain, Msg.NewGame)
+    v.key(.Char('R'), plain, Msg.NewGame)
+    v.key(.Char('R'), shift, Msg.NewGame)
+    v.key(.Space, plain, Msg.NewGame)
+    v.key(.F(2), plain, Msg.NewGame)
+    v.key(.Char('1'), plain, Msg.Start(.Beginner))
+    v.key(.Char('2'), plain, Msg.Start(.Intermediate))
+    v.key(.Char('3'), plain, Msg.Start(.Expert))
+    if !(s.panel is .Closed) { v.key(.Escape, plain, Msg.ClosePanel) }
+    if s.panel is .Custom { v.key(.Enter, plain, Msg.ApplyCustom) }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let size = window_size(s.game.config())
+    let root = v.style(ui.Style { bg: .Some(bloodsweeper.theme.rgb(bloodsweeper.theme.CANVAS)), pad: ui.Insets.zero() })
+    bind_keys(s, mut v)
+    v.col("root", ui.Box { style: root, h: .Fill, align: .Center }) { mut v =>
+        v.col("content", ui.Box { gap: GAP, pad: ui.Insets.all(PAD), ..fixed(size.w, size.h) }) { mut v =>
+            draw_bar(s, mut v)
+            draw_header(s, mut v)
+            v.stack("play", ui.Box {}) { mut v =>
+                draw_board(s, mut v)
+                draw_panel(s, mut v)
+            }
+            draw_status(s, mut v)
+        }
+    }
+}

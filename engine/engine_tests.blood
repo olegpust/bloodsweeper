@@ -1,0 +1,818 @@
+namespace engine.tests
+
+// Reference mine layouts (row-major indices) computed independently from the
+// documented SplitMix64 + partial Fisher-Yates placement specification.
+priv const MINES_SEED_0: [u32; 10] = [1, 14, 16, 27, 33, 46, 62, 66, 77, 80]
+priv const MINES_SEED_1: [u32; 10] = [2, 3, 11, 18, 21, 32, 46, 49, 51, 79]
+priv const MINES_SEED_99: [u32; 10] = [4, 21, 33, 38, 39, 50, 51, 67, 76, 79]
+// Seed 51 puts mines at indices 0 and 1, so the first click at (0, 0) moves
+// the mine from index 0 to index 2, the first non-mine cell row by row.
+priv const MINES_SEED_51_RELOCATED: [u32; 10] = [1, 2, 5, 6, 9, 33, 59, 63, 76, 77]
+// Cells revealed by the first click at (0, 0) on beginner seed 99.
+priv const SEED_99_REVEALED: [u32; 32] = [
+    0, 1, 2, 3, 9, 10, 11, 12, 18, 19, 20, 27, 28, 29, 36, 37,
+    45, 46, 47, 48, 54, 55, 56, 57, 63, 64, 65, 66, 72, 73, 74, 75,
+]
+priv const SEED_99_ADJ: [u8; 81] = [
+    0, 0, 0, 1, 0, 1, 0, 0, 0,
+    0, 0, 1, 2, 2, 1, 0, 0, 0,
+    0, 0, 1, 0, 1, 1, 1, 1, 0,
+    0, 1, 3, 3, 2, 1, 0, 1, 0,
+    0, 1, 1, 1, 2, 3, 3, 2, 0,
+    0, 1, 2, 2, 2, 1, 1, 1, 0,
+    0, 0, 0, 1, 2, 3, 2, 1, 0,
+    0, 0, 0, 2, 1, 2, 1, 1, 1,
+    0, 0, 0, 2, 1, 2, 1, 0, 1,
+]
+
+priv fn contains_cell(cells: [u32], idx: u32) -> bool {
+    for c in cells {
+        if c == idx {
+            return true
+        }
+    }
+    false
+}
+
+priv fn check_revealed(v: engine.CellView, adjacent: u8) {
+    assert v == .Revealed { adjacent: adjacent }
+}
+
+priv fn count_revealed(g: engine.Game) -> u32 {
+    let n: u32 = 0
+    for y in 0..g.height() {
+        for x in 0..g.width() {
+            if g.cell_view(x, y) is .Revealed(_) {
+                n += 1
+            }
+        }
+    }
+    n
+}
+
+priv fn expected_adjacent(mines: [u32], size: u32, x: u32, y: u32) -> u8 {
+    let count: u8 = 0
+    for ny in 0..size {
+        for nx in 0..size {
+            if contains_cell(mines, ny * size + nx) {
+                let dx = if x >= nx { x - nx } else { nx - x }
+                let dy = if y >= ny { y - ny } else { ny - y }
+                if dx <= 1 && dy <= 1 && (dx != 0 || dy != 0) {
+                    count += 1
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Clicks `first_x, first_y` and then every non-mine cell of a 9x9 beginner
+/// board, asserting the won board matches `mines` exactly.
+priv fn check_full_layout(seed: u64, mines: [u32], first_x: u32, first_y: u32) -> engine.Game {
+    let g = engine.Game.new(engine.Config.beginner(), seed)
+    let now = 5_000_000_000u64
+    let _ = g.reveal(first_x, first_y, now)
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            if !contains_cell(mines, y * 9u32 + x) {
+                let _ = g.reveal(x, y, now)
+            }
+        }
+    }
+    assert g.status() == .Won
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            if contains_cell(mines, y * 9u32 + x) {
+                assert g.cell_view(x, y) == .Flagged
+            } else {
+                check_revealed(g.cell_view(x, y), expected_adjacent(mines, 9u32, x, y))
+            }
+        }
+    }
+    assert g.mines_remaining() == 0
+    g
+}
+
+test "presets and custom clamping" {
+    let b = engine.Config.beginner()
+    assert b.width == 9 && b.height == 9 && b.mines == 10
+    assert b.preset == .Beginner && !b.marks_enabled
+    let i = engine.Config.intermediate()
+    assert i.width == 16 && i.height == 16 && i.mines == 40
+    assert i.preset == .Intermediate && !i.marks_enabled
+    let e = engine.Config.expert()
+    assert e.width == 30 && e.height == 16 && e.mines == 99
+    assert e.preset == .Expert && !e.marks_enabled
+
+    let low = engine.Config.custom(0, 0, 0)
+    assert low.width == 9 && low.height == 9 && low.mines == 1
+    assert low.preset == .Custom && !low.marks_enabled
+    let high = engine.Config.custom(51, 31, 5000)
+    assert high.width == 50 && high.height == 30 && high.mines == 1499
+    assert high.preset == .Custom
+    let middle = engine.Config.custom(20, 15, 50)
+    assert middle.width == 20 && middle.height == 15 && middle.mines == 50
+    assert middle.preset == .Custom
+    let full = engine.Config.custom(9, 9, 80)
+    assert full.mines == 80
+    let shrink = engine.Config.custom(12, 5, 5)
+    assert shrink.width == 12 && shrink.height == 9 && shrink.mines == 5
+    let only_width = engine.Config.custom(60, 12, 12)
+    assert only_width.width == 50 && only_width.height == 12 && only_width.mines == 12
+    let marks = engine.Config { marks_enabled: true, ..engine.Config.intermediate() }
+    assert marks.marks_enabled && marks.width == 16 && marks.preset == .Intermediate
+}
+
+test "fresh game starts ready with hidden cells" {
+    let cfg = engine.Config.expert()
+    let g = engine.Game.new(cfg, 7u64)
+    assert g.status() == .Ready
+    assert g.width() == 30 && g.height() == 16
+    assert g.config() == cfg
+    assert g.mines_remaining() == 99
+    assert g.elapsed_ms(123_456_789_000u64) == 0
+    assert g.elapsed_secs_display(123_456_789_000u64) == 0
+    let hidden: u32 = 0
+    for y in 0..16u32 {
+        for x in 0..30u32 {
+            if g.cell_view(x, y) == .Hidden {
+                hidden += 1
+            }
+        }
+    }
+    assert hidden == 480
+    assert g.cell_view(30, 0) == .Hidden
+    assert g.cell_view(0, 16) == .Hidden
+    assert g.cell_view(100, 100) == .Hidden
+    assert g.cell_view_idx(0) == .Hidden
+    assert g.cell_view_idx(479) == .Hidden
+    assert g.cell_view_idx(480) == .Hidden
+    assert g.cell_view_idx(99_999) == .Hidden
+    assert !g.can_chord(0, 0)
+    assert !g.chord(0, 0, 1_000_000_000u64)
+    // Flagging works before the first click and never starts the timer.
+    assert g.toggle_flag(4, 0)
+    assert g.cell_view(4, 0) == .Flagged
+    assert g.mines_remaining() == 98
+    assert g.status() == .Ready
+    assert g.elapsed_ms(123_456_789_000u64) == 0
+}
+
+test "game sanitizes out-of-range config literals" {
+    let small = engine.Config { width: 3u32, height: 99u32, mines: 0u32, preset: .Custom }
+    let g = engine.Game.new(small, 1u64)
+    let c = g.config()
+    assert c.width == 9 && c.height == 30 && c.mines == 1
+    assert c.preset == .Custom && !c.marks_enabled
+    assert g.width() == 9 && g.height() == 30
+    assert g.cell_view_idx(269) == .Hidden
+    assert g.cell_view_idx(270) == .Hidden
+    let crowded = engine.Config { width: 9u32, height: 9u32, mines: 1000u32, preset: .Expert, marks_enabled: true }
+    g.reconfigure(crowded, 2u64)
+    assert g.config().mines == 80
+    assert g.config().preset == .Expert
+    assert g.config().marks_enabled
+    assert g.mines_remaining() == 80
+}
+
+test "mine layouts match reference vectors for known seeds" {
+    let b = check_full_layout(1u64, MINES_SEED_1, 0, 0)
+    assert b.status() == .Won
+    let g = check_full_layout(99u64, MINES_SEED_99, 0, 0)
+    assert count_revealed(g) == 71
+    let z = check_full_layout(0u64, MINES_SEED_0, 0, 0)
+    assert z.status() == .Won
+}
+
+test "first click at (0,0) relocates a mine to the first non-mine cell" {
+    let g = engine.Game.new(engine.Config.beginner(), 51u64)
+    let t0 = 8_000_000_000u64
+    assert g.reveal(0, 0, t0)
+    assert g.status() == .Playing
+    // The original mine at index 0 moved to index 2; (0, 0) neighbours the
+    // mines now at (1, 0) and (0, 1), so its adjacent count is 2.
+    check_revealed(g.cell_view(0, 0), 2)
+    assert g.cell_view(1, 0) == .Hidden
+    assert g.cell_view(2, 0) == .Hidden
+    assert count_revealed(g) == 1
+    assert g.mines_remaining() == 10
+    assert g.elapsed_ms(t0 + 1_000_000u64) == 1
+    // Clicking an already revealed cell is ignored and does not change time.
+    assert !g.reveal(0, 0, t0 + 9_000_000u64)
+    assert g.elapsed_ms(t0 + 1_000_000u64) == 1
+    // The full post-relocation layout is verified by winning the board.
+    let full = check_full_layout(51u64, MINES_SEED_51_RELOCATED, 0, 0)
+    assert full.status() == .Won
+}
+
+test "first click relocation counts as safe even when every later mine is revealed" {
+    // Seed 51 relocates the clicked mine; clicking (1, 0) afterwards is a
+    // real mine and must detonate.
+    let g = engine.Game.new(engine.Config.beginner(), 51u64)
+    assert g.reveal(0, 0, 1_000_000_000u64)
+    assert g.status() == .Playing
+    assert g.reveal(1, 0, 2_000_000_000u64)
+    assert g.status() == .Lost
+    assert g.cell_view(1, 0) == .ExplodedMine
+    assert g.cell_view(2, 0) == .Mine
+    assert g.cell_view(0, 0) == .Revealed { adjacent: 2 }
+    assert g.elapsed_ms(9_000_000_000u64) == 1000
+}
+
+test "zero flood fill reveals the expected seed 99 region" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t0 = 2_000_000_000u64
+    assert g.reveal(0, 0, t0)
+    assert g.status() == .Playing
+    assert count_revealed(g) == 32
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            let idx = y * 9u32 + x
+            let v = g.cell_view(x, y)
+            assert g.cell_view_idx(idx.to_u64()) == v
+            if contains_cell(SEED_99_REVEALED, idx) {
+                check_revealed(v, SEED_99_ADJ[idx.to_u64()])
+            } else {
+                assert v == .Hidden
+            }
+        }
+    }
+    // Neighbouring mines and safe cells outside the zero region stay hidden.
+    assert g.cell_view(4, 0) == .Hidden
+    assert g.cell_view(5, 0) == .Hidden
+    assert g.cell_view(8, 8) == .Hidden
+    assert !g.reveal(0, 0, t0)
+    assert !g.reveal(3, 0, t0)
+    assert g.status() == .Playing
+}
+
+test "flags and question marks cycle correctly" {
+    let g = engine.Game.new(engine.Config.beginner(), 1u64)
+    let t0 = 3_000_000_000u64
+    assert !g.toggle_flag(9, 0)
+    assert !g.toggle_flag(0, 9)
+    assert g.reveal(0, 0, t0)
+    assert count_revealed(g) == 4
+    // Revealed cells cannot be flagged or revealed again.
+    assert !g.toggle_flag(0, 0)
+    assert !g.reveal(0, 0, t0)
+    check_revealed(g.cell_view(0, 0), 0)
+
+    // Marks disabled: Hidden -> Flagged -> Hidden.
+    assert g.toggle_flag(5, 0)
+    assert g.cell_view(5, 0) == .Flagged
+    assert g.mines_remaining() == 9
+    assert g.toggle_flag(5, 0)
+    assert g.cell_view(5, 0) == .Hidden
+    assert g.mines_remaining() == 10
+
+    // Marks enabled: Hidden -> Flagged -> Question -> Hidden.
+    g.set_marks_enabled(true)
+    assert g.config().marks_enabled
+    assert g.toggle_flag(4, 0)
+    assert g.cell_view(4, 0) == .Flagged
+    assert g.mines_remaining() == 9
+    assert g.toggle_flag(4, 0)
+    assert g.cell_view(4, 0) == .Question
+    assert g.mines_remaining() == 10
+    assert g.toggle_flag(4, 0)
+    assert g.cell_view(4, 0) == .Hidden
+    assert g.mines_remaining() == 10
+
+    // Clicking a ? cell reveals it (seed 1: (4, 0) has adjacent count 1).
+    assert g.toggle_flag(4, 0)
+    assert g.toggle_flag(4, 0)
+    assert g.cell_view(4, 0) == .Question
+    assert g.reveal(4, 0, t0)
+    check_revealed(g.cell_view(4, 0), 1)
+    assert g.mines_remaining() == 10
+    assert count_revealed(g) == 5
+    assert !g.toggle_flag(4, 0)
+}
+
+test "disabling marks clears question marks and keeps flags" {
+    let g = engine.Game.new(engine.Config.beginner(), 1u64)
+    let t0 = 3_000_000_000u64
+    assert g.reveal(0, 0, t0)
+    g.set_marks_enabled(true)
+    // (5, 0) and (7, 0): Hidden -> Flagged -> Question.
+    assert g.toggle_flag(5, 0)
+    assert g.toggle_flag(5, 0)
+    assert g.toggle_flag(7, 0)
+    assert g.toggle_flag(7, 0)
+    // (6, 0): stays Flagged.
+    assert g.toggle_flag(6, 0)
+    assert g.cell_view(5, 0) == .Question
+    assert g.cell_view(7, 0) == .Question
+    assert g.cell_view(6, 0) == .Flagged
+    assert g.mines_remaining() == 9
+
+    g.set_marks_enabled(false)
+    assert !g.config().marks_enabled
+    assert g.cell_view(5, 0) == .Hidden
+    assert g.cell_view(7, 0) == .Hidden
+    assert g.cell_view(6, 0) == .Flagged
+    assert g.cell_view(0, 0) == .Revealed { adjacent: 0 }
+    assert g.mines_remaining() == 9
+    // With marks disabled again the cycle skips Question.
+    assert g.toggle_flag(8, 0)
+    assert g.cell_view(8, 0) == .Flagged
+    assert g.mines_remaining() == 8
+    assert g.toggle_flag(8, 0)
+    assert g.cell_view(8, 0) == .Hidden
+    assert g.mines_remaining() == 9
+}
+
+test "mine counter can go negative and flags cannot be placed on revealed cells" {
+    let g = engine.Game.new(engine.Config.custom(9, 9, 1), 1u64)
+    assert g.mines_remaining() == 1
+    assert g.toggle_flag(0, 0)
+    assert g.mines_remaining() == 0
+    assert g.toggle_flag(1, 0)
+    assert g.mines_remaining() == -1
+    assert g.toggle_flag(2, 0)
+    assert g.mines_remaining() == -2
+    assert g.cell_view(0, 0) == .Flagged
+    assert g.cell_view(1, 0) == .Flagged
+    assert g.cell_view(2, 0) == .Flagged
+    // First click on a flagged cell is ignored, so the game stays Ready.
+    assert !g.reveal(0, 0, 1_000_000_000u64)
+    assert g.status() == .Ready
+    // Unflagging restores the counter.
+    assert g.toggle_flag(0, 0)
+    assert g.mines_remaining() == -1
+    assert g.toggle_flag(1, 0)
+    assert g.mines_remaining() == 0
+    assert g.toggle_flag(2, 0)
+    assert g.mines_remaining() == 1
+    // Clicking the safe cell (4, 3) starts the game; flags cannot be placed
+    // on revealed cells.
+    assert g.reveal(4, 3, 2_000_000_000u64)
+    check_revealed(g.cell_view(4, 3), 1)
+    assert !g.toggle_flag(4, 3)
+    assert g.cell_view(4, 3) == .Revealed { adjacent: 1 }
+    assert g.mines_remaining() == 1
+}
+
+test "timer starts on first reveal, runs live, and clamps display at 999" {
+    let g = engine.Game.new(engine.Config.beginner(), 1u64)
+    let t0 = 10_000_000_000u64
+    assert g.elapsed_ms(t0) == 0
+    assert g.elapsed_secs_display(t0) == 0
+    assert g.reveal(0, 0, t0)
+    assert g.elapsed_ms(t0) == 0
+    assert g.elapsed_ms(t0 + 999_999u64) == 0
+    assert g.elapsed_ms(t0 + 1_000_000u64) == 1
+    assert g.elapsed_ms(t0 + 1_999_999u64) == 1
+    assert g.elapsed_ms(t0 + 123_456_789u64) == 123
+    // A clock reading before the start is guarded to zero.
+    assert g.elapsed_ms(t0 - 5_000_000u64) == 0
+    assert g.elapsed_secs_display(t0 + 999_999_999u64) == 0
+    assert g.elapsed_secs_display(t0 + 1_000_000_000u64) == 1
+    assert g.elapsed_secs_display(t0 + 59_999_000_000u64) == 59
+    assert g.elapsed_secs_display(t0 + 998_999_000_000u64) == 998
+    assert g.elapsed_secs_display(t0 + 999_000_000_000u64) == 999
+    assert g.elapsed_secs_display(t0 + 1_500_000_000_000u64) == 999
+    assert g.elapsed_secs_display(t0 + 86_400_000_000_000u64) == 999
+    assert g.elapsed_ms(t0 + 1_500_000_000_000u64) == 1_500_000u64
+}
+
+test "winning freezes the timer and auto-flags remaining mines" {
+    // Custom 9x9 with one mine at (5, 3) (seed 1).
+    let g = engine.Game.new(engine.Config.custom(9, 9, 1), 1u64)
+    let t0 = 2_000_000_000u64
+    let t1 = 9_654_000_000u64
+    assert g.reveal(4, 3, t0)
+    check_revealed(g.cell_view(4, 3), 1)
+    assert count_revealed(g) == 1
+    assert g.elapsed_ms(t0 + 3_000_000_000u64) == 3000
+    assert g.reveal(0, 0, t1)
+    check_revealed(g.cell_view(0, 0), 0)
+    assert g.status() == .Won
+    assert count_revealed(g) == 80
+    assert g.cell_view(5, 3) == .Flagged
+    assert g.mines_remaining() == 0
+    assert g.elapsed_ms(t1) == 7654
+    assert g.elapsed_ms(t1 + 999_000_000_000u64) == 7654
+    assert g.elapsed_secs_display(t1 + 999_000_000_000u64) == 7
+    // The game is over: input is ignored.
+    assert !g.reveal(0, 0, t1)
+    assert !g.toggle_flag(5, 3)
+    assert !g.can_chord(4, 3)
+    assert !g.chord(4, 3, t1)
+    assert g.cell_view(5, 3) == .Flagged
+}
+
+test "winning with pre-placed flags auto-flags only the unflagged mines" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let now = 1_000_000_000u64
+    assert g.reveal(0, 0, now)
+    assert g.toggle_flag(4, 0)
+    assert g.toggle_flag(3, 2)
+    assert g.mines_remaining() == 8
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            if !contains_cell(MINES_SEED_99, y * 9u32 + x) {
+                let _ = g.reveal(x, y, now + 5_000_000_000u64)
+            }
+        }
+    }
+    assert g.status() == .Won
+    assert count_revealed(g) == 71
+    assert g.mines_remaining() == 0
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            if contains_cell(MINES_SEED_99, y * 9u32 + x) {
+                assert g.cell_view(x, y) == .Flagged
+            } else {
+                check_revealed(g.cell_view(x, y), SEED_99_ADJ[(y * 9u32 + x).to_u64()])
+            }
+        }
+    }
+    assert g.toggle_flag(4, 0) == false
+    assert g.elapsed_ms(now + 5_000_000_000u64) == 5000
+}
+
+test "revealing a mine loses the game and freezes the timer" {
+    let g = engine.Game.new(engine.Config.beginner(), 1u64)
+    let t0 = 1_000_000_000u64
+    let t1 = 4_500_000_000u64
+    assert g.reveal(0, 0, t0)
+    assert g.toggle_flag(2, 1)
+    assert g.toggle_flag(5, 0)
+    assert g.mines_remaining() == 8
+    assert g.reveal(2, 0, t1)
+    assert g.status() == .Lost
+    assert g.cell_view(2, 0) == .ExplodedMine
+    assert g.cell_view(2, 1) == .Flagged
+    assert g.cell_view(5, 0) == .WrongFlag
+    assert g.cell_view(3, 0) == .Mine
+    assert g.cell_view(8, 0) == .Hidden
+    assert g.cell_view(1, 0) == .Revealed { adjacent: 2 }
+    assert g.cell_view(0, 1) == .Revealed { adjacent: 1 }
+    assert g.cell_view(1, 1) == .Revealed { adjacent: 3 }
+    assert g.cell_view(0, 5) == .Hidden
+    assert g.elapsed_ms(t1) == 3500
+    assert g.elapsed_ms(t1 + 7_000_000_000u64) == 3500
+    assert g.elapsed_secs_display(t1 + 7_000_000_000u64) == 3
+    assert g.mines_remaining() == 8
+    // The board is frozen: no reveals, flags, or chords after Lost.
+    assert !g.reveal(5, 0, t1)
+    assert !g.reveal(8, 0, t1)
+    assert !g.toggle_flag(5, 0)
+    assert !g.toggle_flag(8, 0)
+    assert g.cell_view(5, 0) == .WrongFlag
+    assert g.cell_view(8, 0) == .Hidden
+    assert !g.can_chord(1, 1)
+    assert !g.chord(1, 1, t1)
+    // cell_view and cell_view_idx agree on every cell.
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            assert g.cell_view_idx((y * 9u32 + x).to_u64()) == g.cell_view(x, y)
+        }
+    }
+    let exploded: u32 = 0
+    let mines: u32 = 0
+    let wrong: u32 = 0
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            let v = g.cell_view(x, y)
+            if v == .ExplodedMine {
+                exploded += 1
+            } else if v == .Mine {
+                mines += 1
+            } else if v == .WrongFlag {
+                wrong += 1
+            }
+        }
+    }
+    assert exploded == 1 && mines == 8 && wrong == 1
+}
+
+test "safe chord reveals adjacent unflagged cells and returns false when idle" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t0 = 1_000_000_000u64
+    assert g.reveal(0, 0, t0)
+    assert !g.can_chord(3, 0)
+    assert !g.chord(3, 0, t0)
+    assert g.toggle_flag(2, 4)
+    assert !g.can_chord(3, 5)
+    assert !g.chord(3, 5, t0)
+    assert g.toggle_flag(3, 4)
+    assert g.mines_remaining() == 8
+    // (3, 5) is a revealed 2 with both neighbouring mines flagged.
+    assert g.can_chord(3, 5)
+    assert !g.can_chord(0, 0)
+    assert !g.can_chord(6, 0)
+    assert !g.can_chord(8, 8)
+    assert !g.can_chord(9, 0)
+    assert !g.can_chord(0, 9)
+    // A hidden cell that matches the flag count is still not chordable.
+    assert !g.can_chord(6, 3)
+    assert g.chord(3, 5, t0 + 2_000_000_000u64)
+    assert g.status() == .Playing
+    assert count_revealed(g) == 35
+    check_revealed(g.cell_view(4, 4), 2)
+    check_revealed(g.cell_view(4, 5), 2)
+    check_revealed(g.cell_view(4, 6), 2)
+    assert g.cell_view(5, 6) == .Hidden
+    assert g.mines_remaining() == 8
+    // The number is still satisfied, but nothing is left to reveal.
+    assert g.can_chord(3, 5)
+    assert !g.chord(3, 5, t0 + 3_000_000_000u64)
+    assert count_revealed(g) == 35
+}
+
+test "chord reveals question-marked neighbours" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t0 = 1_000_000_000u64
+    assert g.reveal(0, 0, t0)
+    g.set_marks_enabled(true)
+    // (4, 4) is a question-marked safe cell adjacent to (3, 5).
+    assert g.toggle_flag(4, 4)
+    assert g.toggle_flag(4, 4)
+    assert g.cell_view(4, 4) == .Question
+    assert g.toggle_flag(2, 4)
+    assert g.toggle_flag(3, 4)
+    assert g.mines_remaining() == 8
+    assert g.can_chord(3, 5)
+    assert g.chord(3, 5, t0 + 1_500_000_000u64)
+    assert count_revealed(g) == 35
+    check_revealed(g.cell_view(4, 4), 2)
+    check_revealed(g.cell_view(4, 5), 2)
+    check_revealed(g.cell_view(4, 6), 2)
+    assert g.mines_remaining() == 8
+}
+
+test "chord detonating an unflagged mine loses with WrongFlag and end-state views" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t0 = 1_000_000_000u64
+    assert g.reveal(0, 0, t0)
+    // Wrongly flag the safe cell (4, 1) next to the revealed 1 at (3, 0).
+    assert g.toggle_flag(4, 1)
+    assert g.mines_remaining() == 9
+    assert g.can_chord(3, 0)
+    assert g.chord(3, 0, t0 + 5_000_000_000u64)
+    assert g.status() == .Lost
+    // Scanning neighbours in row-major order hits the real mine at (4, 0).
+    assert g.cell_view(4, 0) == .ExplodedMine
+    assert g.cell_view(4, 1) == .WrongFlag
+    check_revealed(g.cell_view(3, 0), 1)
+    // Every other mine is revealed as Mine, not flagged.
+    assert g.cell_view(3, 2) == .Mine
+    assert g.cell_view(6, 3) == .Mine
+    assert g.cell_view(2, 4) == .Mine
+    assert g.cell_view(3, 4) == .Mine
+    assert g.cell_view(5, 5) == .Mine
+    assert g.cell_view(6, 5) == .Mine
+    assert g.cell_view(4, 7) == .Mine
+    assert g.cell_view(4, 8) == .Mine
+    assert g.cell_view(7, 8) == .Mine
+    // Unrevealed safe cells stay hidden.
+    assert g.cell_view(5, 0) == .Hidden
+    assert g.cell_view(8, 8) == .Hidden
+    assert g.mines_remaining() == 9
+    assert g.elapsed_ms(t0 + 5_000_000_000u64) == 5000
+    assert g.elapsed_ms(t0 + 50_000_000_000u64) == 5000
+    let exploded: u32 = 0
+    let mines: u32 = 0
+    let wrong: u32 = 0
+    let revealed: u32 = 0
+    let hidden: u32 = 0
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            let v = g.cell_view(x, y)
+            if v == .ExplodedMine {
+                exploded += 1
+            } else if v == .Mine {
+                mines += 1
+            } else if v == .WrongFlag {
+                wrong += 1
+            } else if v is .Revealed(_) {
+                revealed += 1
+            } else if v == .Hidden {
+                hidden += 1
+            }
+        }
+    }
+    assert exploded == 1 && mines == 9 && wrong == 1 && revealed == 32 && hidden == 38
+}
+
+test "chord preview neighbour only matches unrevealed unflagged cells in the 3x3" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t0 = 1_000_000_000u64
+    assert g.reveal(0, 0, t0)
+    // Around the revealed 1 at (3, 0): hidden (4, 0) and (4, 1) qualify.
+    assert g.is_chord_preview_neighbor(3, 0, 4, 0)
+    assert g.is_chord_preview_neighbor(3, 0, 4, 1)
+    // Revealed cells never qualify, not even the centre itself.
+    assert !g.is_chord_preview_neighbor(3, 0, 3, 0)
+    assert !g.is_chord_preview_neighbor(3, 0, 2, 0)
+    assert !g.is_chord_preview_neighbor(3, 0, 2, 1)
+    assert !g.is_chord_preview_neighbor(3, 0, 3, 1)
+    // Outside the 3x3 neighborhood.
+    assert !g.is_chord_preview_neighbor(3, 0, 5, 0)
+    assert !g.is_chord_preview_neighbor(3, 0, 4, 2)
+    assert !g.is_chord_preview_neighbor(0, 0, 2, 2)
+    assert !g.is_chord_preview_neighbor(4, 4, 3, 2)
+    // Out of bounds.
+    assert !g.is_chord_preview_neighbor(8, 0, 9, 0)
+    assert !g.is_chord_preview_neighbor(9, 0, 8, 0)
+    assert !g.is_chord_preview_neighbor(0, 8, 0, 9)
+    // Flagged cells do not qualify.
+    assert g.toggle_flag(4, 0)
+    assert !g.is_chord_preview_neighbor(3, 0, 4, 0)
+    assert g.is_chord_preview_neighbor(3, 0, 4, 1)
+    // Question-marked cells do qualify.
+    g.set_marks_enabled(true)
+    assert g.toggle_flag(4, 1)
+    assert g.toggle_flag(4, 1)
+    assert g.cell_view(4, 1) == .Question
+    assert g.is_chord_preview_neighbor(3, 0, 4, 1)
+}
+
+test "chord sequence solves a board, flood-fills through a chord, and wins" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t = 1_000_000_000u64
+    let step = 100_000_000u64
+    assert g.reveal(0, 0, t)
+    t += step
+    assert g.toggle_flag(4, 0)
+    t += step
+    assert g.toggle_flag(3, 2)
+    t += step
+    assert g.toggle_flag(2, 4)
+    t += step
+    assert g.toggle_flag(3, 4)
+    t += step
+    assert g.toggle_flag(4, 7)
+    t += step
+    assert g.toggle_flag(4, 8)
+    t += step
+    assert g.mines_remaining() == 4
+    assert g.chord(3, 0, t)
+    t += step
+    assert g.chord(3, 1, t)
+    t += step
+    assert g.chord(4, 1, t)
+    t += step
+    assert count_revealed(g) == 37
+    // chord(5, 1) exposes a hidden zero cell and flood-fills 19 cells.
+    assert g.can_chord(5, 1)
+    assert g.chord(5, 1, t)
+    t += step
+    assert count_revealed(g) == 56
+    check_revealed(g.cell_view(5, 0), 1)
+    check_revealed(g.cell_view(6, 0), 0)
+    check_revealed(g.cell_view(8, 0), 0)
+    check_revealed(g.cell_view(8, 1), 0)
+    check_revealed(g.cell_view(6, 2), 1)
+    assert g.status() == .Playing
+    assert g.chord(2, 2, t)
+    t += step
+    assert g.chord(4, 2, t)
+    t += step
+    assert g.chord(3, 3, t)
+    t += step
+    assert g.chord(4, 3, t)
+    t += step
+    assert g.chord(3, 5, t)
+    t += step
+    assert count_revealed(g) == 63
+    assert g.toggle_flag(6, 3)
+    t += step
+    assert g.toggle_flag(5, 5)
+    t += step
+    assert g.toggle_flag(6, 5)
+    t += step
+    assert g.toggle_flag(7, 8)
+    t += step
+    assert g.mines_remaining() == 0
+    assert g.chord(5, 3, t)
+    t += step
+    assert g.chord(4, 5, t)
+    t += step
+    assert g.chord(7, 5, t)
+    t += step
+    assert g.chord(4, 6, t)
+    t += step
+    assert g.chord(5, 6, t)
+    t += step
+    assert g.chord(5, 7, t)
+    t += step
+    assert count_revealed(g) == 70
+    assert g.status() == .Playing
+    assert g.chord(7, 7, t)
+    // Final chord fired at t = 1e9 + 26 * 1e8 = 3.6e9 ns.
+    assert g.status() == .Won
+    assert count_revealed(g) == 71
+    assert g.mines_remaining() == 0
+    assert g.elapsed_ms(t) == 2600
+    assert g.elapsed_ms(t + 123_456_789_000u64) == 2600
+    assert g.elapsed_secs_display(t + 123_456_789_000u64) == 2
+    let flagged: u32 = 0
+    for y in 0..9u32 {
+        for x in 0..9u32 {
+            if g.cell_view(x, y) == .Flagged {
+                flagged += 1
+            }
+        }
+    }
+    assert flagged == 10
+    assert !g.reveal(0, 0, t + 1_000_000_000u64)
+    assert !g.chord(7, 7, t + 1_000_000_000u64)
+    assert !g.can_chord(7, 7)
+}
+
+test "reset restores Ready state, clears marks and flags, and is deterministic" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t = 1_000_000_000u64
+    g.set_marks_enabled(true)
+    assert g.reveal(0, 0, t)
+    assert g.toggle_flag(4, 4)
+    assert g.toggle_flag(4, 4)
+    assert g.cell_view(4, 4) == .Question
+    assert g.mines_remaining() == 10
+    g.reset(123u64)
+    assert g.status() == .Ready
+    assert count_revealed(g) == 0
+    assert g.mines_remaining() == 10
+    assert g.elapsed_ms(t) == 0
+    assert g.config().marks_enabled
+    assert g.cell_view(4, 4) == .Hidden
+    // A different seed produces a valid fresh board...
+    assert g.reveal(0, 0, t)
+    assert g.status() == .Playing
+    // ...and resetting back to seed 99 reproduces the same flood fill.
+    g.reset(99u64)
+    assert g.status() == .Ready
+    assert count_revealed(g) == 0
+    assert g.elapsed_ms(t) == 0
+    assert g.reveal(0, 0, t)
+    assert count_revealed(g) == 32
+    check_revealed(g.cell_view(3, 0), 1)
+    assert g.cell_view(8, 8) == .Hidden
+    assert g.mines_remaining() == 10
+}
+
+test "reconfigure resizes the board, resets state, and reuses buffers" {
+    let g = engine.Game.new(engine.Config.beginner(), 99u64)
+    let t = 1_000_000_000u64
+    assert g.reveal(0, 0, t)
+    assert g.toggle_flag(4, 0)
+    g.set_marks_enabled(true)
+    g.reconfigure(engine.Config.expert(), 5u64)
+    assert g.width() == 30 && g.height() == 16
+    assert g.config() == engine.Config.expert()
+    assert g.status() == .Ready
+    assert g.mines_remaining() == 99
+    assert g.elapsed_ms(t) == 0
+    assert count_revealed(g) == 0
+    assert g.cell_view(4, 0) == .Hidden
+    assert !g.config().marks_enabled
+    // The new config disabled marks, so flags cycle without Question.
+    assert g.toggle_flag(0, 0)
+    assert g.toggle_flag(0, 0)
+    assert g.cell_view(0, 0) == .Hidden
+    assert g.mines_remaining() == 99
+    // Shrink to a custom board.
+    g.reconfigure(engine.Config.custom(9, 9, 5), 9u64)
+    assert g.width() == 9 && g.height() == 9
+    assert g.mines_remaining() == 5
+    assert g.status() == .Ready
+    assert count_revealed(g) == 0
+    assert g.cell_view_idx(80) == .Hidden
+    assert g.cell_view_idx(81) == .Hidden
+    // Grow back to Expert and play.
+    g.reconfigure(engine.Config.expert(), 11u64)
+    assert g.width() == 30 && g.height() == 16
+    assert g.mines_remaining() == 99
+    assert g.status() == .Ready
+    assert g.reveal(0, 0, t)
+    assert g.status() == .Playing
+    // Reconfigure keeps marks when the new config enables them.
+    let marked = engine.Config { marks_enabled: true, ..engine.Config.beginner() }
+    g.reconfigure(marked, 1u64)
+    assert g.config().marks_enabled
+    assert g.width() == 9 && g.height() == 9 && g.mines_remaining() == 10
+    assert g.reveal(0, 0, t)
+    assert g.toggle_flag(4, 0)
+    assert g.toggle_flag(4, 0)
+    assert g.cell_view(4, 0) == .Question
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_reset_no_alloc(mut g: engine.Game, t: u64) {
+    for i in 0..64u64 {
+        g.reset(99u64 + i)
+        let _ = g.reveal(0, 0, t)
+    }
+}
+
+test "reset and reveal reuse pre-allocated buffers with no heap allocation" {
+    let g = engine.Game.new(engine.Config.expert(), 123u64)
+    check_reset_no_alloc(mut g, 1_000_000_000u64)
+    // The board is still fully functional after the zero-allocation churn.
+    assert g.status() == .Playing
+    assert g.mines_remaining() == 99
+}
