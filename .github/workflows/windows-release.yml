@@ -122,15 +122,15 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw "tools/package-windows.ps1 failed (exit $LASTEXITCODE)" }
 
-      - name: Attest build provenance (Sigstore)
+      - name: Attest build provenance (Sigstore, public repos)
         id: attest
-        if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+        if: ${{ !github.event.repository.private && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/bloodsweeper-${{ steps.version.outputs.version }}-windows-x64.zip
 
       - name: Stage Sigstore bundle
-        if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+        if: ${{ !github.event.repository.private && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
         shell: pwsh
         env:
           BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
@@ -174,22 +174,28 @@ jobs:
 
       - name: Re-verify checksums before publishing
         working-directory: dist
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
           zip="bloodsweeper-${VERSION}-windows-x64.zip"
           test -s "$zip"
-          test -s "$zip.sigstore.json"
           test -s RELEASE_NOTES.md
+          if [ "$IS_PRIVATE" != "true" ]; then
+            test -s "$zip.sigstore.json"
+          fi
 
       - name: Create or update the release
         run: |
           set -euo pipefail
           assets=(
             "dist/bloodsweeper-${VERSION}-windows-x64.zip"
-            "dist/bloodsweeper-${VERSION}-windows-x64.zip.sigstore.json"
             "dist/SHA256SUMS"
           )
+          if [ -s "dist/bloodsweeper-${VERSION}-windows-x64.zip.sigstore.json" ]; then
+            assets+=("dist/bloodsweeper-${VERSION}-windows-x64.zip.sigstore.json")
+          fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
             gh release edit "$TAG" --title "Bloodsweeper $VERSION" \
