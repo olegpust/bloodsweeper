@@ -7,3 +7,4 @@
 package.lock text eol=lf
 *.gif binary
 *.mp4 binary
+*.ico binary

@@ -1,0 +1,197 @@
+# Windows x64 CI and release for Bloodsweeper.
+#
+#   pull_request                 build, test and package verification; nothing is published
+#   push to main (paths)         same as pull_request
+#   push of tag v*               verify + package + Sigstore attestation + GitHub Release
+#   workflow_dispatch            verify + package; with publish=true also creates/updates the release
+#
+# Release gates live in tools/package-windows.ps1 (fail-closed). See RELEASING.md.
+name: windows-release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'engine/**'
+      - 'tools/**'
+      - 'workspace.blood'
+      - 'package.lock'
+      - '.github/workflows/windows-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Create or update the GitHub Release v<manifest version> from this ref'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD_VERSION: '0.0.25'
+  # Same archive and digest as the local install (.blood-install-manifest.json).
+  BLOOD_ARCHIVE_URL: 'https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip'
+  BLOOD_ARCHIVE_SHA256: '5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914'
+
+jobs:
+  package:
+    name: Build, verify and package (windows-x64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write        # Sigstore OIDC token for build provenance (tags / publish only)
+      attestations: write    # store the attestation
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Blood (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $zip  = Join-Path $env:RUNNER_TEMP 'blood-archive.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'blood'
+          Invoke-WebRequest -Uri $env:BLOOD_ARCHIVE_URL -OutFile $zip -UseBasicParsing
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:BLOOD_ARCHIVE_SHA256) {
+            throw "Blood archive SHA-256 mismatch: expected $env:BLOOD_ARCHIVE_SHA256, got $actual"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $bloodExe = Get-ChildItem -LiteralPath $dest -Recurse -Filter blood.exe | Select-Object -First 1
+          if (-not $bloodExe) { throw 'blood.exe not found in the Blood archive' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bloodExe.DirectoryName
+          Write-Host "Blood installed to $($bloodExe.DirectoryName)"
+
+      - name: Ensure LLVM (clang, lld-link)
+        shell: pwsh
+        run: |
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $llvmBin 'clang.exe'))) {
+            choco install llvm -y --no-progress
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $llvmBin 'clang.exe'))) { throw 'clang.exe not found after LLVM install' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $llvmBin
+
+      - name: Blood version, locked packages and lock hygiene
+        shell: pwsh
+        run: |
+          blood --version
+          if ((blood --version | Out-String) -notmatch "^blood $([regex]::Escape($env:BLOOD_VERSION))\b") {
+            throw "Expected Blood $env:BLOOD_VERSION"
+          }
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { throw 'blood pkg fetch failed' }
+          git diff --exit-code -- package.lock
+          if ($LASTEXITCODE -ne 0) { throw 'package.lock changed after blood pkg fetch' }
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -LiteralPath app/package.blood -Raw
+          $m = [regex]::Match($manifest, '(?m)^\s*version:\s*"([^"]+)"')
+          if (-not $m.Success) { throw 'version not found in app/package.blood' }
+          $version = $m.Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+            if ($tagVersion -ne $version) {
+              throw "Tag $env:GITHUB_REF_NAME does not match app/package.blood version $version"
+            }
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version"
+          Write-Host "Release version: $version"
+
+      - name: Verify, build and package
+        shell: pwsh
+        run: |
+          $scriptArgs = @()
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $scriptArgs += @('-Version', $env:GITHUB_REF_NAME) }
+          & ./tools/package-windows.ps1 @scriptArgs
+          if ($LASTEXITCODE -ne 0) { throw "tools/package-windows.ps1 failed (exit $LASTEXITCODE)" }
+
+      - name: Attest build provenance (Sigstore)
+        id: attest
+        if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/bloodsweeper-${{ steps.version.outputs.version }}-windows-x64.zip
+
+      - name: Stage Sigstore bundle
+        if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+        shell: pwsh
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $target = "dist/bloodsweeper-${env:RELEASE_VERSION}-windows-x64.zip.sigstore.json"
+          Copy-Item -LiteralPath $env:BUNDLE_PATH -Destination $target
+          Write-Host "Staged $target"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodsweeper-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/*.sigstore.json
+            dist/SHA256SUMS
+            dist/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Create or update GitHub Release
+    needs: package
+    if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.package.outputs.version }}
+      TAG: v${{ needs.package.outputs.version }}
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: bloodsweeper-windows-x64
+          path: dist
+
+      - name: Re-verify checksums before publishing
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          zip="bloodsweeper-${VERSION}-windows-x64.zip"
+          test -s "$zip"
+          test -s "$zip.sigstore.json"
+          test -s RELEASE_NOTES.md
+
+      - name: Create or update the release
+        run: |
+          set -euo pipefail
+          assets=(
+            "dist/bloodsweeper-${VERSION}-windows-x64.zip"
+            "dist/bloodsweeper-${VERSION}-windows-x64.zip.sigstore.json"
+            "dist/SHA256SUMS"
+          )
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "Bloodsweeper $VERSION" \
+              --notes-file dist/RELEASE_NOTES.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${assets[@]}" --title "Bloodsweeper $VERSION" \
+              --notes-file dist/RELEASE_NOTES.md --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,url,assets --jq '.url'

@@ -7,4 +7,9 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
+    windows: Windows {
+        icon: "packaging/bloodsweeper.ico"
+        product: "Bloodsweeper"
+        description: "Fast dark-first Minesweeper in Blood"
+    }
 }
