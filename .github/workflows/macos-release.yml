@@ -41,7 +41,7 @@ concurrency:
 jobs:
   package:
     name: Build, verify and package (macos-arm64)
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 60
     permissions:
       contents: read
