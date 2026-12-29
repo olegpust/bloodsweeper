@@ -199,6 +199,34 @@ test "every reset key starts a fresh game" {
 }
 
 @tag("native")
+test "command+r resets on macOS only" {
+    let r = Rig.new()
+    let serial = r.state.serial
+    let r_key: u32 = 'r'
+    r.event(ui.engine.EV_KEY, 1, r_key.to_i32(), 0)
+    let fired: u64 = if std.os.target() is .MacOs { 1 } else { 0 }
+    assert r.state.serial == serial + fired
+}
+
+@tag("native")
+test "control-click flags on macOS and stays a left press elsewhere" {
+    let r = Rig.new()
+    let (px, py) = cell_point(r, 2, 1)
+    r.event(ui.engine.EV_DOWN, 8, wire(px), wire(py))
+    let mac = std.os.target() is .MacOs
+    assert (r.state.game.cell_view(2, 1) == .Flagged) == mac
+    r.event(ui.engine.EV_UP, 8, wire(px), wire(py))
+    assert (r.state.game.status() == .Ready) == mac
+}
+
+@tag("native")
+test "the toolbar sits below the host's title bar" {
+    let r = Rig.new()
+    let .Some(bar) = r.scene.rect_of(node(["root", "content", "bar"])) else { assert false; return }
+    assert bar.y == 8.0 + bloodsweeper.titlebar_inset(std.os.target())
+}
+
+@tag("native")
 test "the emblem resets and the toolbar works by mouse" {
     let r = Rig.new()
     r.click(["root", "content", "bar", "presets", "int"])

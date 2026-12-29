@@ -230,3 +230,33 @@ test "led glyphs clamp to three characters" {
     assert bloodsweeper.assets.led_glyphs(1200) == (9, 9, 9)
     assert bloodsweeper.assets.led_glyphs(42) == (0, 4, 2)
 }
+
+test "control-click is a right press on macOS only" {
+    let ctrl = ui.Mods { ctrl: true }
+    assert bloodsweeper.game_button(.MacOs, .Left, ctrl) == .Right
+    assert bloodsweeper.game_button(.MacOs, .Left, ui.Mods {}) == .Left
+    assert bloodsweeper.game_button(.MacOs, .Left, ui.Mods { cmd: true }) == .Left
+    assert bloodsweeper.game_button(.MacOs, .Middle, ctrl) == .Middle
+    assert bloodsweeper.game_button(.Windows, .Left, ctrl) == .Left
+    assert bloodsweeper.game_button(.Linux, .Left, ctrl) == .Left
+}
+
+test "a control-click flags once and its left release does nothing" {
+    let s = fresh()
+    let cell: Option<bloodsweeper.Cell> = .Some(bloodsweeper.Cell { x: 2, y: 2 })
+    let button = bloodsweeper.game_button(.MacOs, .Left, ui.Mods { ctrl: true })
+    send(mut s, .Down { button, cell, at_ns: 5 }, 5)
+    assert bloodsweeper.tile_at(s, 2, 2) == .Flag
+    send(mut s, .Up { button: .Left, cell }, 6)
+    assert bloodsweeper.tile_at(s, 2, 2) == .Flag
+    assert s.game.status() == .Ready && s.hold == .Idle
+}
+
+test "only macOS windows reserve a title bar strip" {
+    let cfg = engine.Config.beginner()
+    let mac = bloodsweeper.window_size_for(.MacOs, cfg)
+    let win = bloodsweeper.window_size_for(.Windows, cfg)
+    assert mac.w == win.w
+    assert mac.h == win.h + 28.0
+    assert bloodsweeper.window_size_for(.Linux, cfg) == win
+}

@@ -1,6 +1,6 @@
-# Releasing Bloodsweeper (Windows x64 and Linux)
+# Releasing Bloodsweeper (Windows x64, Linux and macOS)
 
-Bloodsweeper is built with Blood `0.0.25` and released from this repository for two platforms: Windows x64, and Linux x86_64 and arm64. The release model follows [`cyriltovena/leech`](https://github.com/cyriltovena/leech/releases), which ships Blood `0.0.25` Windows builds (`v0.1.9`–`v0.1.11`) and Linux builds.
+Bloodsweeper is built with Blood `0.0.25` and released from this repository for three platforms: Windows x64, Linux x86_64 and arm64, and macOS arm64 (Apple silicon). The release model follows [`cyriltovena/leech`](https://github.com/cyriltovena/leech/releases), which ships Blood `0.0.25` Windows builds (`v0.1.9`–`v0.1.11`) and Linux builds.
 
 Authoritative pieces:
 
@@ -14,8 +14,12 @@ Authoritative pieces:
 | Pinned Linux toolchain (Blood, wgpu-native, digests) | [`tools/linux-toolchain.env`](tools/linux-toolchain.env) |
 | Linux CI and release workflow | [`.github/workflows/linux-release.yml`](.github/workflows/linux-release.yml) |
 | Local Linux verification (Docker) | [`tools/verify-linux-docker.sh`](tools/verify-linux-docker.sh), [`tools/verify-linux-container.sh`](tools/verify-linux-container.sh) |
-| Release notes template (Windows) | [`tools/release-notes.template.md`](tools/release-notes.template.md) |
-| Icons and desktop entry | [`app/packaging/bloodsweeper.ico`](app/packaging/bloodsweeper.ico) and the `windows:` block in [`app/package.blood`](app/package.blood); [`packaging/bloodsweeper.svg`](packaging/bloodsweeper.svg) and [`packaging/bloodsweeper.desktop`](packaging/bloodsweeper.desktop) for Linux |
+| macOS build gates | [`tools/build-macos.sh`](tools/build-macos.sh) |
+| macOS app bundle, tarball and disk image packager | [`tools/package-macos.sh`](tools/package-macos.sh) |
+| Pinned macOS toolchain (Blood URL, digest, deployment target) | [`tools/macos-toolchain.env`](tools/macos-toolchain.env) |
+| macOS CI and release workflow | [`.github/workflows/macos-release.yml`](.github/workflows/macos-release.yml) |
+| Release notes template (all platforms) | [`tools/release-notes.template.md`](tools/release-notes.template.md) |
+| Icons and desktop entry | [`app/packaging/bloodsweeper.ico`](app/packaging/bloodsweeper.ico) and the `windows:` block in [`app/package.blood`](app/package.blood); [`packaging/bloodsweeper.svg`](packaging/bloodsweeper.svg) and [`packaging/bloodsweeper.desktop`](packaging/bloodsweeper.desktop) for Linux. The macOS icon is built from the PNG frames of the `.ico` |
 
 ---
 
@@ -62,6 +66,28 @@ Per architecture. `tools/fetch-linux-toolchain.sh` checks the archive digests in
 
 The Linux release job adds two more gates: L11 (per-arch `.sha256` files verify; `SHA256SUMS-linux` is written sorted and re-verified) and L12 (Sigstore provenance for both tarballs and `SHA256SUMS-linux`, on public repositories).
 
+### macOS gates (arm64)
+
+The workflow checks the archive digest in M3. `tools/build-macos.sh` runs M3–M5. `tools/package-macos.sh` runs M1, M2 and M6–M11, and calls the build script. All of them fail closed, except for the documented skip in M11.
+
+| # | Gate | Pass criteria |
+|---|---|---|
+| M1 | Host | macOS on `arm64`, with the Xcode Command Line Tools and system packaging tools present |
+| M2 | Versions and inputs | `app/package.blood` and `engine/package.blood` versions match each other and the requested version. Blood's three license texts are next to the `blood` binary |
+| M3 | Toolchain pin | The Blood archive matches the SHA-256 in `tools/macos-toolchain.env`; `blood --version` is `blood 0.0.25`; clang is 17 or newer (Command Line Tools 16.3) |
+| M4 | Clean lock | `blood pkg fetch`, then `git diff --exit-code -- package.lock` |
+| M5 | Check, lint, test, build | `blood check`, `blood lint` (0 findings), `blood test --engine native` (with `--test`, which the workflow passes), then `bloodsweeper.main --release` |
+| M6 | Mach-O | `lipo -archs` is `arm64`; `vtool` platform is `MACOS` and `minos` is exactly `15.0`, the version `LSMinimumSystemVersion` promises; every linked library is under `/usr/lib` or `/System/Library` |
+| M7 | Bundle | `.icns` built with `iconutil`; `plutil -lint` passes and the key values are right; the staged file list is exactly the layout in section 2 |
+| M8 | Signature | `codesign --verify --deep --strict` passes, the signature is ad-hoc, and its identifier is `com.github.olegpust.bloodsweeper` |
+| M9 | Tarball | A second archive of the same stage is byte-identical; the `.sha256` file verifies; the extracted files match the stage byte for byte and the app's signature verifies |
+| M10 | Disk image | `hdiutil verify` and the `.sha256` file pass; the mounted image holds the app, the documents and an `/Applications` symlink; the mounted files match the stage and the app's signature verifies |
+| M11 | Headless GPU render | The extracted app's `--headless-render <tmp>.png --frames 2` exits 0 and writes a PNG with at least two sampled colours |
+
+M11 prints `[SKIP]` and a workflow warning instead of failing in two cases: the host has no Metal device, or its device is Apple's paravirtual GPU and the app reports that it could not open a window (exit 2). A crash, a hang, a blank picture, or any failure on a real GPU is fatal. A log with `[SKIP] M11` means that build's rendering is unverified: run `tools/package-macos.sh --require-render` on a real Mac before tagging.
+
+The macOS release job also re-verifies both `.sha256` files, writes `SHA256SUMS-macos` sorted and re-verifies it, and attests both files and `SHA256SUMS-macos` on public repositories.
+
 ---
 
 ## 2. Artifact naming and layout
@@ -89,6 +115,18 @@ Linux adds, for each architecture `ARCH` in `x86_64` and `arm64`:
 
 The Linux tarballs are not signed. The Windows release file `SHA256SUMS` lists only the zip, and `SHA256SUMS-linux` lists only the two tarballs.
 
+macOS adds:
+
+| File | Contents |
+|---|---|
+| `bloodsweeper-X.Y.Z-macos-arm64.dmg` | `Bloodsweeper.app`, an `Applications` symlink, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md` |
+| `bloodsweeper-X.Y.Z-macos-arm64-app.tar.gz` | one top-level directory `bloodsweeper-X.Y.Z-macos-arm64-app/` holding the same app and documents |
+| `<file>.sha256` | checksum of each file (CI artifact, re-verified before publishing) |
+| `<file>.sigstore.json` | Sigstore build-provenance bundle for each file |
+| `SHA256SUMS-macos` | sorted checksum lines for both files; `SHA256SUMS-macos.sigstore.json` is its bundle |
+
+`Bloodsweeper.app` holds `Contents/Info.plist`, `Contents/MacOS/Bloodsweeper`, `Contents/Resources/Bloodsweeper.icns` and `Contents/_CodeSignature/CodeResources`. The tarball is reproducible from the same signed app. The disk image is not, because `hdiutil` writes timestamps and volume IDs.
+
 The release tag is `vX.Y.Z` and must equal the version in both manifests.
 
 ---
@@ -111,13 +149,13 @@ The template contains these sections, in this order:
 
 Edit the Highlights section before tagging. Keep the Blood, `x86-64-v3` and unsigned notices unless the build changes.
 
-Linux has no template. When `linux-release` creates the release first, it writes a short Linux-only body with a verification hint. The `windows-release` job then replaces the body with the Windows notes (`gh release edit --notes-file`), so the Windows notes win. When the release already exists, the Linux job only uploads assets and leaves the body alone.
+The template covers all three platforms, and only `windows-release` renders it. When `linux-release` or `macos-release` creates the release first, it writes a short body for its own platform. The `windows-release` job then replaces that body (`gh release edit --notes-file`). When the release already exists, the Linux and macOS jobs only upload assets and leave the body alone.
 
 ---
 
-## 4. How to cut a release (Windows and Linux)
+## 4. How to cut a release
 
-A tag `vX.Y.Z` triggers both `windows-release` and `linux-release`. Both check that the tag matches the manifests. The steps below apply to both. The Linux-specific steps follow.
+A tag `vX.Y.Z` triggers `windows-release`, `linux-release` and `macos-release`. Each checks that the tag matches the manifests. The steps below apply to all three. The Linux and macOS specifics follow.
 
 Prerequisites: Blood `0.0.25` (`blood --version`), Clang 16+ / `lld-link`, MSVC C++ Build Tools, Windows SDK, git, and PowerShell 5.1 or 7 (`pwsh`). The script runs on both.
 
@@ -132,7 +170,7 @@ Prerequisites: Blood `0.0.25` (`blood --version`), Clang 16+ / `lld-link`, MSVC 
    pwsh -NoProfile -File .\tools\package-windows.ps1   # PowerShell 7 check
    ```
    Every gate must print `[PASS]`, and the script must exit 0. Inspect `dist\RELEASE_NOTES.md`. `dist/` is gitignored.
-5. **Push `main`.** The `windows-release` workflow runs as a PR-style build (no publish). Wait for it to go green.
+5. **Push `main`.** The three release workflows run as PR-style builds (no publish). Wait for all of them to go green.
 6. **Tag and push:**
    ```powershell
    git tag -a vX.Y.Z -m "Bloodsweeper X.Y.Z"
@@ -171,6 +209,22 @@ Alternative: run **Actions → windows-release → Run workflow** on the target 
   gh attestation verify ./bloodsweeper-X.Y.Z-linux-x86_64.tar.gz --repo olegpust/bloodsweeper
   ```
 
+### macOS specifics
+
+- **Pins.** The Blood URL, its SHA-256 and the deployment target live only in [`tools/macos-toolchain.env`](tools/macos-toolchain.env).
+- **Dry run on an Apple silicon Mac.** Fetch Blood as README.md (macOS) shows, then:
+  ```bash
+  bash tools/build-macos.sh --test
+  bash tools/package-macos.sh --require-render
+  ```
+  Every gate must print `[PASS]`. Open `dist/*.dmg` and play a game: no automated gate covers the live window, its traffic lights, or the mouse and keyboard.
+- **Signing.** The app is signed ad-hoc (`codesign --sign -`), which arm64 macOS needs to run it at all. It has no Developer ID signature and is not notarized, so Gatekeeper blocks a downloaded copy until the user picks **Open Anyway**. README.md and the release notes say so. To change that, get an Apple Developer ID, sign with `--options runtime --timestamp`, submit the disk image with `xcrun notarytool`, and staple the ticket before the checksums are written.
+- **Publishing.** On a repo that is not private, verify with:
+  ```bash
+  shasum -a 256 -c SHA256SUMS-macos
+  gh attestation verify ./bloodsweeper-X.Y.Z-macos-arm64.dmg --repo olegpust/bloodsweeper
+  ```
+
 ### Fixing a bad release
 
 - Do not move a tag that has a published release. Delete the release and the tag, fix, bump the version, and cut again.
@@ -180,12 +234,12 @@ Alternative: run **Actions → windows-release → Run workflow** on the target 
 
 ## 5. Platforms
 
-Two pipelines are active: Windows x64 (`windows-release`) and Linux x86_64 and arm64 (`linux-release`). Both use the same release model: fail-closed gates, a pinned Blood `0.0.25`, a `<name>-<ver>-<target>` artifact name, checksum files, Sigstore provenance, and a GitHub Release tagged `vX.Y.Z`.
+Three pipelines are active: Windows x64 (`windows-release`), Linux x86_64 and arm64 (`linux-release`), and macOS arm64 (`macos-release`). All use the same release model: fail-closed gates, a pinned Blood `0.0.25`, a `<name>-<ver>-<target>` artifact name, checksum files, Sigstore provenance, and a GitHub Release tagged `vX.Y.Z`.
 
 - **Linux x86_64 and arm64.** The ubuntu-24.04 (x86_64) and ubuntu-24.04-arm runners use `clang-20` and `lld-20`. The packager builds with `$ORIGIN/../lib` as RUNPATH and bundles `libwgpu_native.so`, so end users need only a display server and a Vulkan driver. Users need no build dependencies. `README.md` (Download & Run) describes the runtime requirements.
 - **Local Linux verification.** Use `tools/verify-linux-docker.sh` (section 4, Linux specifics), which runs the x86_64 pipeline in a clean `ubuntu:24.04` container. arm64 has no local verification path here; it is verified by the `linux-release` workflow on the `ubuntu-24.04-arm` runner.
-- **macOS:** not started. Blood's macOS arm64 toolchain exists (see `blood guide`). macOS needs codesigning and notarization before release, and that gate does not exist yet.
-- **Release notes:** Windows has a template. Linux writes its own short body only when it creates the release first (section 3). Give Linux a template too if its notes need more than that.
+- **macOS arm64.** The `macos-15` runner builds with the Xcode Command Line Tools and the pinned Blood. Blood's macOS host uses AppKit, Metal, CoreText and QuartzCore, so nothing is bundled and users install nothing. macOS 15.0 is the floor. Intel Macs are not built.
+- **Release notes:** One template covers all three platforms (section 3).
 
 ---
 
@@ -194,4 +248,6 @@ Two pipelines are active: Windows x64 (`windows-release`) and Linux x86_64 and a
 - **arm64 is verified in CI only.** The arm64 build, `ldd` check, lavapipe headless render, and Sigstore attestation run on GitHub's `ubuntu-24.04-arm` runner; local Docker verification (`tools/verify-linux-docker.sh`) exercises `x86_64`.
 - **Blood headers must come from a system prefix on Linux.** Blood's `pkg/ui` refuses C headers outside its package root. Install wgpu-native under `/usr/local`. A prefix such as `/opt/wgpu` fails `blood test` (see README, Linux notes).
 - **Bundled RUNPATH fallback.** The Linux executable's RUNPATH is `$ORIGIN/../lib:/usr/local/lib`. The second entry comes from Blood's `pkg/ui` link flags. The bundled copy always wins because it is first, and the `ldd` gate (L9) checks that. It is a fallback, not a dependency.
-- **No Authenticode / GPG signing.** Windows releases are unsigned (Windows SmartScreen may warn on first launch) and say so. Both Windows and Linux archives carry SHA-256 checksums and Sigstore SLSA build-provenance attestations on public repositories.
+- **macOS is verified in CI only.** There is no local macOS verification path from Windows or Linux. No gate opens the live window (section 4, macOS specifics).
+- **Tall custom boards on small Mac displays.** A 30-row custom board needs a window 878 points tall, which can be taller than the free space on a 13-inch MacBook with the Dock showing. Hide the Dock or pick fewer rows.
+- **No Authenticode, notarization or GPG signing.** Windows releases are unsigned (Windows SmartScreen may warn on first launch), and macOS releases are ad-hoc signed and not notarized. Both say so. All downloads carry SHA-256 checksums and Sigstore SLSA build-provenance attestations on public repositories.

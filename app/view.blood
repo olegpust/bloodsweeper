@@ -8,16 +8,24 @@ const STATUS_H: f32 = 22.0
 /// Narrowest board that still fits the top bar.
 const MIN_BOARD_W: u32 = 288
 const EMBLEM: f32 = 38.0
+/// Height of the macOS title bar. Blood's AppKit window draws its content under a transparent title
+/// bar, so without this inset the traffic lights cover the preset buttons.
+const MAC_TITLEBAR_H: f32 = 28.0
 
 /// Tile edge in points: 24, growing to 32 on narrow boards so the window stays tight around them.
 pub fn tile_px(cfg: engine.Config) -> u32 {
     std.num.clamp(MIN_BOARD_W / cfg.width, 24, 32)
 }
 
+/// Height kept clear at the top of the window for controls the host draws over the content.
+pub fn titlebar_inset(os: std.os.Os) -> f32 { if os is .MacOs { MAC_TITLEBAR_H } else { 0.0 } }
+
 /// Exact content size for the board plus its chrome.
-pub fn window_size(cfg: engine.Config) -> ui.Size {
+pub fn window_size(cfg: engine.Config) -> ui.Size { window_size_for(std.os.target(), cfg) }
+
+pub fn window_size_for(os: std.os.Os, cfg: engine.Config) -> ui.Size {
     let t = tile_px(cfg)
-    let chrome_h = PAD * 2.0 + BAR_H + HEADER_H + STATUS_H + GAP * 3.0
+    let chrome_h = titlebar_inset(os) + PAD * 2.0 + BAR_H + HEADER_H + STATUS_H + GAP * 3.0
     ui.Size { w: (cfg.width * t).to_f32() + PAD * 2.0, h: (cfg.height * t).to_f32() + chrome_h }
 }
 
@@ -95,10 +103,19 @@ fn cell_from(cfg: engine.Config, x: f32, y: f32) -> Option<Cell> {
     .Some(Cell { x: (x / px.to_f32()).to_u32(), y: (y / px.to_f32()).to_u32() })
 }
 
+/// The game button for a press. macOS reports Control-click as a plain left press, so it is mapped to
+/// right here; elsewhere `ctrl` is the Super key and changes nothing.
+pub fn game_button(os: std.os.Os, button: ui.Button, mods: ui.Mods) -> ui.Button {
+    if os is .MacOs && button is .Left && mods.ctrl { .Right } else { button }
+}
+
 fn board_input(s: AppState, move e: ui.InputEvent) -> ui.Reply<Msg> {
     let cell = cell_from(s.game.config(), e.x, e.y)
     match e.kind {
-        .Down { button, .. } => .Send(Msg.Down { button, cell, at_ns: e.time_ns })
+        .Down { button, .. } => {
+            let pressed = game_button(std.os.target(), button, e.mods)
+            .Send(Msg.Down { button: pressed, cell, at_ns: e.time_ns })
+        }
         .Up(button) => .Send(Msg.Up { button, cell })
         .Cancel => .Send(Msg.Cancel(e.time_ns))
         .Move => if s.hold is .Idle { .Pass } else if s.hover == cell { .Take } else { .Send(Msg.Move(cell)) }
@@ -238,6 +255,8 @@ fn bind_keys(s: AppState, mut v: ui.View<Msg>) {
     v.key(.Char('R'), shift, Msg.NewGame)
     v.key(.Space, plain, Msg.NewGame)
     v.key(.F(2), plain, Msg.NewGame)
+    // Cmd+Q and Cmd+W belong to the native menu bar, which never forwards them here.
+    if std.os.target() is .MacOs { v.key(.Char('r'), ui.Mods { cmd: true }, Msg.NewGame) }
     v.key(.Char('1'), plain, Msg.Start(.Beginner))
     v.key(.Char('2'), plain, Msg.Start(.Intermediate))
     v.key(.Char('3'), plain, Msg.Start(.Expert))
@@ -247,10 +266,11 @@ fn bind_keys(s: AppState, mut v: ui.View<Msg>) {
 
 pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let size = window_size(s.game.config())
+    let pad = ui.Insets { left: PAD, top: PAD + titlebar_inset(std.os.target()), right: PAD, bottom: PAD }
     let root = v.style(ui.Style { bg: .Some(bloodsweeper.theme.rgb(bloodsweeper.theme.CANVAS)), pad: ui.Insets.zero() })
     bind_keys(s, mut v)
     v.col("root", ui.Box { style: root, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("content", ui.Box { gap: GAP, pad: ui.Insets.all(PAD), ..fixed(size.w, size.h) }) { mut v =>
+        v.col("content", ui.Box { gap: GAP, pad, ..fixed(size.w, size.h) }) { mut v =>
             draw_bar(s, mut v)
             draw_header(s, mut v)
             v.stack("play", ui.Box {}) { mut v =>

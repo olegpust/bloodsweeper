@@ -1,0 +1,233 @@
+# macOS arm64 (Apple silicon) CI and release for Bloodsweeper.
+#
+#   pull_request (paths)         build, test and package verification; nothing is published
+#   push to main                 same as pull_request
+#   push of tag v*               verify + package, then attest + GitHub Release
+#   workflow_dispatch            verify + package; with publish=true also creates/updates the release
+#
+# Gates live in tools/build-macos.sh and tools/package-macos.sh (fail-closed). The pinned Blood
+# archive and its digest live in tools/macos-toolchain.env. See RELEASING.md.
+name: macos-release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'engine/**'
+      - 'packaging/**'
+      - 'tools/**'
+      - 'workspace.blood'
+      - 'package.lock'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/workflows/macos-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Create or update the GitHub Release v<manifest version> from this ref'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    name: Build, verify and package (macos-arm64)
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Fetch and SHA-256 verify the pinned Blood toolchain
+        run: |
+          set -euo pipefail
+          . tools/macos-toolchain.env
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$archive" "$BLOOD_URL_MACOS_ARM64"
+          echo "$BLOOD_SHA256_MACOS_ARM64  $archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          "$RUNNER_TEMP/blood/blood" --version
+
+      - name: Build and test (blood check, lint, test --engine native)
+        run: |
+          set -euo pipefail
+          bash tools/build-macos.sh \
+            --blood "$RUNNER_TEMP/blood/blood" \
+            --db "$RUNNER_TEMP/blood-db" \
+            --test \
+            -o "$RUNNER_TEMP/ci/bloodsweeper"
+
+      - name: Resolve release version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' app/package.blood | head -n 1)"
+          [ -n "$version" ] || { echo "version not found in app/package.blood"; exit 1; }
+          if [ "$REF_TYPE" = "tag" ] && [ "${REF_NAME#v}" != "$version" ]; then
+            echo "Tag $REF_NAME does not match app/package.blood version $version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release version: $version"
+
+      - name: Package .app tarball and .dmg, self-verifying
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash tools/package-macos.sh \
+            --blood "$RUNNER_TEMP/blood/blood" \
+            --db "$RUNNER_TEMP/blood-db" \
+            --version "$RELEASE_VERSION" \
+            --out dist
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodsweeper-macos-arm64
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Verify checksums, attest and create or update GitHub Release
+    needs: package
+    if: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write        # create or upload to the release
+      id-token: write        # Sigstore OIDC token for build provenance
+      attestations: write    # store the attestations
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Check out (manifest only)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: app/package.blood
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve release version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' app/package.blood | head -n 1)"
+          [ -n "$version" ] || { echo "version not found in app/package.blood"; exit 1; }
+          if [ "$REF_TYPE" = "tag" ] && [ "${REF_NAME#v}" != "$version" ]; then
+            echo "Tag $REF_NAME does not match app/package.blood version $version"; exit 1
+          fi
+          {
+            echo "TAG=v$version"
+            echo "VERSION=$version"
+            echo "DMG=bloodsweeper-$version-macos-arm64.dmg"
+            echo "TGZ=bloodsweeper-$version-macos-arm64-app.tar.gz"
+          } >> "$GITHUB_ENV"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: bloodsweeper-macos-arm64
+          path: dist
+
+      - name: Re-verify checksums and write SHA256SUMS-macos
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for f in "$DMG" "$TGZ"; do
+            test -s "$f"
+            shasum -a 256 -c "$f.sha256"
+          done
+          shasum -a 256 "$DMG" "$TGZ" | LC_ALL=C sort -k2 > SHA256SUMS-macos
+          shasum -a 256 -c SHA256SUMS-macos
+          cat SHA256SUMS-macos
+
+      - name: Attest build provenance (dmg)
+        id: attest-dmg
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ env.DMG }}
+
+      - name: Attest build provenance (app tarball)
+        id: attest-tgz
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ env.TGZ }}
+
+      - name: Attest build provenance (SHA256SUMS-macos)
+        id: attest-sums
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/SHA256SUMS-macos
+
+      - name: Stage Sigstore bundles
+        if: ${{ !github.event.repository.private }}
+        env:
+          BUNDLE_DMG: ${{ steps.attest-dmg.outputs.bundle-path }}
+          BUNDLE_TGZ: ${{ steps.attest-tgz.outputs.bundle-path }}
+          BUNDLE_SUMS: ${{ steps.attest-sums.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE_DMG" "dist/$DMG.sigstore.json"
+          cp "$BUNDLE_TGZ" "dist/$TGZ.sigstore.json"
+          cp "$BUNDLE_SUMS" "dist/SHA256SUMS-macos.sigstore.json"
+
+      - name: Create or update the GitHub Release
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          assets=("dist/$DMG" "dist/$TGZ" "dist/SHA256SUMS-macos")
+          if [ "$IS_PRIVATE" != "true" ]; then
+            for a in "${assets[@]}"; do test -s "$a.sigstore.json"; done
+            for a in "${assets[@]}"; do assets+=("$a.sigstore.json"); done
+          fi
+
+          # The Windows workflow owns the release body. A release created here gets a
+          # macOS-only body that the Windows job replaces when it runs (gh release edit).
+          notes="$RUNNER_TEMP/RELEASE_NOTES-macos.md"
+          cat > "$notes" <<NOTES
+          # Bloodsweeper ${VERSION} (macOS)
+
+          macOS build for Apple silicon (macOS 15 or newer), built with Blood 0.0.25. Open the
+          \`.dmg\` and drag Bloodsweeper to Applications. The app is ad-hoc signed and not notarized,
+          so macOS asks for confirmation on first launch (System Settings > Privacy & Security > Open Anyway).
+
+          Verify with \`shasum -a 256 -c SHA256SUMS-macos\` and \`gh attestation verify <file> --repo ${REPO}\`.
+          NOTES
+
+          # The Windows and Linux jobs race this one to create the release, hence the fallback.
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" "${assets[@]}" --title "Bloodsweeper $VERSION" \
+              --notes-file "$notes" --target "$GITHUB_SHA" --repo "$REPO" \
+              || { gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 \
+                   && gh release upload "$TAG" "${assets[@]}" --clobber --repo "$REPO"; }
+          fi
+          gh release view "$TAG" --repo "$REPO" --json tagName,url,assets --jq '.url'
