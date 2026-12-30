@@ -1,5 +1,7 @@
 # Bloodsweeper
 
+[![BloodPkg](https://bloodpkg.org/badge/olegpust/bloodsweeper.svg)](https://bloodpkg.org/pkg/olegpust/bloodsweeper/)
+
 A fast, dark-first Windows XP–style Minesweeper written in the [Blood](https://blood-lang.org) programming language (`v0.0.25`, pre-alpha; Windows support is experimental upstream) using Blood's native GPU UI (`pkg/ui`).
 
 <p align="center">
